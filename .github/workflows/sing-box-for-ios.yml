@@ -4,9 +4,17 @@ on:
   workflow_dispatch:
     inputs:
       tag_name:
-        description: 'Tag name for the release (e.g., v1.0.0)'
+        description: '输入版本号 (例：1.12.0)'
         required: true
         type: string
+      prerelease:
+        description: '是否发布为测试版? (true/false)'
+        required: false
+        default: 'false'  # 默认为 false
+        type: choice
+        options:
+          - 'true'
+          - 'false'
 
 permissions:
   contents: write  # 重要：允许创建 release
@@ -26,7 +34,7 @@ jobs:
 
       - name: Setup Xcode stable
         run: |-
-          sudo xcode-select -s /Applications/Xcode_16.4.app
+          sudo xcode-select -s /Applications/Xcode.app
 
 
       - name: Install ldid (via brew)
@@ -35,12 +43,13 @@ jobs:
 
       - name: Build TIPA
         run: |
-          INIT_DIR=$(pwd)
-          git clone -b main --depth 1 https://github.com/SagerNet/sing-box.git
-          cd sing-box/clients
-          git clone -b main --depth 1 https://github.com/SagerNet/sing-box-for-apple.git ./apple
+          mkdir -p $HOME/data
+          cd $HOME/data
 
-          cd $INIT_DIR/sing-box
+          echo "sing-box-v${{ inputs.tag_name }}" >> $GITHUB_STEP_SUMMARY
+          git clone -b v${{ inputs.tag_name }} --recurse-submodules --depth 1 https://github.com/SagerNet/sing-box.git
+
+          cd $HOME/data/sing-box
           make lib_install
           export PATH="$PATH:$(go env GOPATH)/bin"
           go run ./cmd/internal/build_libbox -target apple -platform ios
@@ -74,15 +83,15 @@ jobs:
           cp -rp packages/Applications/$APPLICATION_NAME.app packages/Payload
           cd packages
           zip -qr $APPLICATION_NAME.tipa Payload
-
-          # Move to root for upload
-          mv $APPLICATION_NAME.tipa $INIT_DIR/${APPLICATION_NAME}-${{ inputs.tag_name }}.tipa
+          mv $APPLICATION_NAME.tipa $HOME/data/${APPLICATION_NAME}-${{ inputs.tag_name }}.tipa
+          echo -e "SHA256 Checksum: \n$(sha256sum $HOME/data/${APPLICATION_NAME}-${{ inputs.tag_name }}.tipa)" >> $GITHUB_STEP_SUMMARY
 
       - name: Create Release and Upload TIPA
         uses: softprops/action-gh-release@v2
         with:
           tag_name: v${{ inputs.tag_name }}
           name: ${{ inputs.tag_name }}
-          files: sing-box-${{ inputs.tag_name }}.tipa
+          prerelease: ${{ inputs.prerelease == 'true' }}
+          files: $HOME/data/sing-box-${{ inputs.tag_name }}.tipa
         env:
           GITHUB_TOKEN: ${{ secrets.GITHUB_TOKEN }}
