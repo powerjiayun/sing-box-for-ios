@@ -9,6 +9,10 @@ permissions:
   contents: write  # 重要：允许创建 release
   actions: write
 
+env:
+  SELF_SIGN_BUNDLE_ID: io.nekohasekai.sfamt
+  SELF_SIGN_APP_GROUP: group.shawdoor.top
+
 jobs:
   build:
     runs-on: macos-latest
@@ -46,12 +50,7 @@ jobs:
           sudo xcode-select -s /Applications/Xcode.app
 
 
-      - name: Install ldid (via brew)
-        if: ${{ env.SING_VERSION_MATCH != 'true' }}
-        run: |
-          brew install ldid
-
-      - name: Build TIPA
+      - name: Build self-sign IPA
         if: ${{ env.SING_VERSION_MATCH != 'true' }}
         run: |
           cd $HOME
@@ -84,25 +83,25 @@ jobs:
             ENABLE_BITCODE=NO \
             DSTROOT=packages/
 
-          ldid -SSFI/SFI.entitlements packages/Applications/$APPLICATION_NAME.app/$APPLICATION_NAME
-          ldid -SExtension/Extension.entitlements packages/Applications/$APPLICATION_NAME.app/PlugIns/Extension.appex/Extension
-          ldid -SIntentsExtension/IntentsExtension.entitlements packages/Applications/$APPLICATION_NAME.app/Extensions/IntentsExtension.appex/IntentsExtension
+          APP_PATH="packages/Applications/$APPLICATION_NAME.app"
+          python3 "${GITHUB_WORKSPACE}/scripts/package_self_sign_ipa.py" package \
+            --app "$APP_PATH" \
+            --output "${GITHUB_WORKSPACE}/${APPLICATION_NAME}-${{ env.SING_VERSION }}-VPN-self-sign.ipa" \
+            --bundle-id "$SELF_SIGN_BUNDLE_ID" \
+            --app-group "$SELF_SIGN_APP_GROUP"
+          python3 "${GITHUB_WORKSPACE}/scripts/package_self_sign_ipa.py" verify \
+            --ipa "${GITHUB_WORKSPACE}/${APPLICATION_NAME}-${{ env.SING_VERSION }}-VPN-self-sign.ipa" \
+            --bundle-id "$SELF_SIGN_BUNDLE_ID" \
+            --app-group "$SELF_SIGN_APP_GROUP"
+          echo -e "SHA256 Checksum: \n$(shasum -a 256 "${GITHUB_WORKSPACE}/${APPLICATION_NAME}-${{ env.SING_VERSION }}-VPN-self-sign.ipa")" >> $GITHUB_STEP_SUMMARY
 
-          mkdir -p packages/Payload
-          cp -rp packages/Applications/$APPLICATION_NAME.app packages/Payload
-          cd packages
-          zip -qr $APPLICATION_NAME.tipa Payload
-          mv $APPLICATION_NAME.tipa ${GITHUB_WORKSPACE}/${APPLICATION_NAME}-${{ env.SING_VERSION }}.tipa
-          cd ${GITHUB_WORKSPACE}
-          echo -e "SHA256 Checksum: \n$(sha256sum ${APPLICATION_NAME}-${{ env.SING_VERSION }}.tipa)" >> $GITHUB_STEP_SUMMARY
-
-      - name: Create Release and Upload TIPA
+      - name: Create Release and Upload self-sign IPA
         if: ${{ env.SING_VERSION_MATCH != 'true' }}
         uses: softprops/action-gh-release@v3
         with:
           tag_name: v${{ env.SING_VERSION }}
           name: ${{ env.SING_VERSION }}
-          files: sing-box-${{ env.SING_VERSION }}.tipa
+          files: sing-box-${{ env.SING_VERSION }}-VPN-self-sign.ipa
         env:
           GITHUB_TOKEN: ${{ secrets.GITHUB_TOKEN }}
 

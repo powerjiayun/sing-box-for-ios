@@ -44,6 +44,10 @@ on:
 permissions:
   contents: write  # 重要：允许创建 release
 
+env:
+  SELF_SIGN_BUNDLE_ID: io.nekohasekai.sfamt
+  SELF_SIGN_APP_GROUP: group.shawdoor.top
+
 jobs:
   build:
     runs-on: macos-26
@@ -62,11 +66,7 @@ jobs:
           sudo xcode-select -s /Applications/Xcode.app
           xcodebuild -version >> $GITHUB_STEP_SUMMARY
 
-      - name: Install ldid (via brew)
-        run: |
-          brew install ldid
-
-      - name: Build TIPA
+      - name: Build self-sign IPA
         if: ${{ inputs.run_build == 'true' }}
         run: |
           set -euo pipefail
@@ -111,22 +111,21 @@ jobs:
             SWIFT_SERIALIZE_DEBUGGING_OPTIONS=NO
 
           APP_PATH="DerivedData/Build/Products/Release-iphoneos/$APPLICATION_NAME.app"
-          ldid -SSFI/SFI.entitlements "$APP_PATH/$APPLICATION_NAME"
-          ldid -SExtension/Extension.entitlements "$APP_PATH/PlugIns/Extension.appex/Extension"
-          ldid -SIntentsExtension/IntentsExtension.entitlements "$APP_PATH/Extensions/IntentsExtension.appex/IntentsExtension"
-
-          mkdir -p packages/Payload
-          cp -rp "$APP_PATH" packages/Payload
-          cd packages
-          zip -qr $APPLICATION_NAME.tipa Payload
-          mv $APPLICATION_NAME.tipa ${GITHUB_WORKSPACE}/${APPLICATION_NAME}-${{ inputs.tag_name }}.tipa
-          cd ${GITHUB_WORKSPACE}
-          echo -e "SHA256 Checksum: \n$(sha256sum ${APPLICATION_NAME}-${{ inputs.tag_name }}.tipa)" >> $GITHUB_STEP_SUMMARY
+          python3 "${GITHUB_WORKSPACE}/scripts/package_self_sign_ipa.py" package \
+            --app "$APP_PATH" \
+            --output "${GITHUB_WORKSPACE}/${APPLICATION_NAME}-${{ inputs.tag_name }}-VPN-self-sign.ipa" \
+            --bundle-id "$SELF_SIGN_BUNDLE_ID" \
+            --app-group "$SELF_SIGN_APP_GROUP"
+          python3 "${GITHUB_WORKSPACE}/scripts/package_self_sign_ipa.py" verify \
+            --ipa "${GITHUB_WORKSPACE}/${APPLICATION_NAME}-${{ inputs.tag_name }}-VPN-self-sign.ipa" \
+            --bundle-id "$SELF_SIGN_BUNDLE_ID" \
+            --app-group "$SELF_SIGN_APP_GROUP"
+          echo -e "SHA256 Checksum: \n$(shasum -a 256 "${GITHUB_WORKSPACE}/${APPLICATION_NAME}-${{ inputs.tag_name }}-VPN-self-sign.ipa")" >> $GITHUB_STEP_SUMMARY
 
           rm -rf DerivedData
           rm -rf ~/sing-box
 
-      - name: Build TIPA reF1nd
+      - name: Build self-sign IPA reF1nd
         if: ${{ inputs.run_build_reF1nd == 'true' }}
         run: |
           set -euo pipefail
@@ -173,28 +172,27 @@ jobs:
             PRODUCT_BUNDLE_IDENTIFIER="io.nekohasekai.sfavt-reF1nd"
 
           APP_PATH="DerivedData/Build/Products/Release-iphoneos/$APPLICATION_NAME.app"
-          ldid -SSFI/SFI.entitlements "$APP_PATH/$APPLICATION_NAME"
-          ldid -SExtension/Extension.entitlements "$APP_PATH/PlugIns/Extension.appex/Extension"
-          ldid -SIntentsExtension/IntentsExtension.entitlements "$APP_PATH/Extensions/IntentsExtension.appex/IntentsExtension"
-
-          mkdir -p packages/Payload
-          cp -rp "$APP_PATH" packages/Payload
-          cd packages
-          zip -qr $APPLICATION_NAME.tipa Payload
-          mv $APPLICATION_NAME.tipa ${GITHUB_WORKSPACE}/${APPLICATION_NAME}-reF1nd-${{ inputs.tag_name }}.tipa
-          cd ${GITHUB_WORKSPACE}
-          echo -e "SHA256 Checksum: \n$(sha256sum ${APPLICATION_NAME}-reF1nd-${{ inputs.tag_name }}.tipa)" >> $GITHUB_STEP_SUMMARY
+          python3 "${GITHUB_WORKSPACE}/scripts/package_self_sign_ipa.py" package \
+            --app "$APP_PATH" \
+            --output "${GITHUB_WORKSPACE}/${APPLICATION_NAME}-reF1nd-${{ inputs.tag_name }}-VPN-self-sign.ipa" \
+            --bundle-id "io.nekohasekai.sfavt-reF1nd" \
+            --app-group "$SELF_SIGN_APP_GROUP"
+          python3 "${GITHUB_WORKSPACE}/scripts/package_self_sign_ipa.py" verify \
+            --ipa "${GITHUB_WORKSPACE}/${APPLICATION_NAME}-reF1nd-${{ inputs.tag_name }}-VPN-self-sign.ipa" \
+            --bundle-id "io.nekohasekai.sfavt-reF1nd" \
+            --app-group "$SELF_SIGN_APP_GROUP"
+          echo -e "SHA256 Checksum: \n$(shasum -a 256 "${GITHUB_WORKSPACE}/${APPLICATION_NAME}-reF1nd-${{ inputs.tag_name }}-VPN-self-sign.ipa")" >> $GITHUB_STEP_SUMMARY
 
           rm -rf DerivedData
           rm -rf ~/sing-box
 
-      - name: Create Release and Upload TIPA
+      - name: Create Release and Upload self-sign IPA
         uses: softprops/action-gh-release@v3
         with:
           tag_name: v${{ inputs.tag_name }}
           name: ${{ inputs.tag_name }}
           prerelease: ${{ inputs.prerelease == 'true' }}
-          files: sing-box-*.tipa
+          files: sing-box-*-VPN-self-sign.ipa
         env:
           GITHUB_TOKEN: ${{ secrets.GITHUB_TOKEN }}
 

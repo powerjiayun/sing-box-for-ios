@@ -2,15 +2,19 @@ name: Auto build latest sing-box iOS release
 
 on:
   workflow_dispatch:
+    inputs:
+      bundle_id:
+        description: 'Bundle ID used by the self-signing profile'
+        required: false
+        default: 'io.nekohasekai.sfamt'
+        type: string
+      app_group:
+        description: 'App Group used by the self-signing profile'
+        required: false
+        default: 'group.shawdoor.top'
+        type: string
   schedule:
-    # Run every 15 minutes.
-    # - cron: '*/10 * * * *'
     - cron: '7,22,37,52 * * * *'
-    # 08:00, 14:30, and 20:00 Asia/Shanghai (UTC+8)
-    # - cron: '0 0 * * *'
-    # - cron: '0 6 * * *'
-    # - cron: '0 12 * * *'
-    # - cron: '*/5 * * * *'
 
 permissions:
   contents: write
@@ -19,6 +23,10 @@ permissions:
 concurrency:
   group: auto-sing-box-ios-release
   cancel-in-progress: false
+
+env:
+  SELF_SIGN_BUNDLE_ID: ${{ inputs.bundle_id || 'io.nekohasekai.sfamt' }}
+  SELF_SIGN_APP_GROUP: ${{ inputs.app_group || 'group.shawdoor.top' }}
 
 jobs:
   check:
@@ -44,9 +52,9 @@ jobs:
             -H "X-GitHub-Api-Version: 2022-11-28" \
             "https://api.github.com/repos/SagerNet/sing-box/releases?per_page=1")"
 
-          tag_name="$(perl -0ne 'if (/"tag_name"\s*:\s*"([^"]+)"/) { print $1 }' <<< "${upstream_json}")"
-          prerelease="$(perl -0ne 'if (/"prerelease"\s*:\s*(true|false)/) { print $1 }' <<< "${upstream_json}")"
-          upstream_url="$(perl -0ne 'if (/"html_url"\s*:\s*"([^"]+)"/) { print $1 }' <<< "${upstream_json}")"
+          tag_name="$(jq -r '.[0].tag_name // empty' <<< "${upstream_json}")"
+          prerelease="$(jq -r '.[0].prerelease // false' <<< "${upstream_json}")"
+          upstream_url="$(jq -r '.[0].html_url // empty' <<< "${upstream_json}")"
 
           if [ -z "${tag_name}" ]; then
             echo "Failed to resolve latest upstream release tag." >&2
@@ -93,15 +101,13 @@ jobs:
           go-version: ~1.25.11
 
       - name: Setup Xcode stable
-        run: |-
+        run: |
+          set -euo pipefail
           sudo xcode-select -s /Applications/Xcode.app
           xcodebuild -version >> "${GITHUB_STEP_SUMMARY}"
 
-      - name: Install ldid
-        run: brew install ldid
-
-      - name: Build TIPA
-        id: build_tipa
+      - name: Build self-sign IPA
+        id: build_ipa
         continue-on-error: true
         env:
           SING_VERSION: ${{ needs.check.outputs.version }}
@@ -109,23 +115,20 @@ jobs:
           set -euo pipefail
 
           mkdir -p "${GITHUB_WORKSPACE}/dist"
-
           cd "${HOME}"
-
           echo "sing-box-v${SING_VERSION}" >> "${GITHUB_STEP_SUMMARY}"
-          git clone -b "v${SING_VERSION}" --recurse-submodules --shallow-submodules --depth 1 https://github.com/SagerNet/sing-box.git
+          git clone -b "v${SING_VERSION}" --recurse-submodules --shallow-submodules --depth 1 \
+            https://github.com/SagerNet/sing-box.git
 
           export XCODEPROJ_NAME=sing-box
           export APPLICATION_NAME=sing-box
           export SCHEME_NAME=SFI
-
           cd "${HOME}/sing-box"
 
           make lib_install
           export PATH="${PATH}:$(go env GOPATH)/bin"
           go run ./cmd/internal/build_libbox -target apple -platform ios
           mv Libbox.xcframework clients/apple
-
           cd clients/apple
 
           build_log="${RUNNER_TEMP}/xcodebuild-SFI.log"
@@ -156,77 +159,40 @@ jobs:
               tail -n 200 "${build_log}"
               echo '```'
             } >> "${GITHUB_STEP_SUMMARY}"
-            error_excerpt="$(tail -n 80 "${build_log}" | sed -e 's/%/%25/g' -e 's/\r/%0D/g' | awk 'BEGIN{ORS="%0A"} {print}')"
-            echo "::error title=xcodebuild failed::${error_excerpt}"
             exit 1
           fi
 
           app_path="DerivedData/Build/Products/Release-iphoneos/${APPLICATION_NAME}.app"
-          if [ ! -d "${app_path}" ]; then
-            echo "App bundle not found: ${app_path}" >&2
-            find DerivedData/Build/Products -maxdepth 4 -type d | sort >&2
-            exit 1
-          fi
-
-          sign_bundle() {
-            local bundle_path="$1"
-            local entitlements_path="$2"
-            local executable_name
-            local executable_path
-
-            executable_name="$(/usr/libexec/PlistBuddy -c 'Print :CFBundleExecutable' "${bundle_path}/Info.plist")"
-            executable_path="${bundle_path}/${executable_name}"
-
-            if [ ! -f "${executable_path}" ]; then
-              echo "Executable not found for ${bundle_path}: ${executable_path}" >&2
-              return 1
-            fi
-
-            echo "Signing ${executable_path} with ${entitlements_path}" >> "${GITHUB_STEP_SUMMARY}"
-            ldid -S"${entitlements_path}" "${executable_path}"
-          }
-
-          sign_bundle "${app_path}" "SFI/SFI.entitlements"
-
-          while IFS= read -r -d '' appex_path; do
-            appex_name="$(basename "${appex_path}" .appex)"
-            entitlements_path="${appex_name}/${appex_name}.entitlements"
-            if [ ! -f "${entitlements_path}" ]; then
-              echo "Entitlements not found for ${appex_name}: ${entitlements_path}" >&2
-              exit 1
-            fi
-            sign_bundle "${appex_path}" "${entitlements_path}"
-          done < <(find "${app_path}/PlugIns" "${app_path}/Extensions" -name '*.appex' -type d -print0 2>/dev/null)
-
-          mkdir -p packages/Payload
-          cp -rp "${app_path}" packages/Payload
-          cd packages
-          zip -qr "${APPLICATION_NAME}.tipa" Payload
-          mv "${APPLICATION_NAME}.tipa" "${GITHUB_WORKSPACE}/${APPLICATION_NAME}-${SING_VERSION}.tipa"
-          cd "${GITHUB_WORKSPACE}"
-          echo -e "SHA256 Checksum:\n$(shasum -a 256 "${APPLICATION_NAME}-${SING_VERSION}.tipa")" >> "${GITHUB_STEP_SUMMARY}"
-          mv "${APPLICATION_NAME}-${SING_VERSION}.tipa" dist/
+          test -d "${app_path}"
+          python3 "${GITHUB_WORKSPACE}/scripts/package_self_sign_ipa.py" package \
+            --app "${app_path}" \
+            --output "${GITHUB_WORKSPACE}/dist/sing-box-${SING_VERSION}-VPN-self-sign.ipa" \
+            --bundle-id "${SELF_SIGN_BUNDLE_ID}" \
+            --app-group "${SELF_SIGN_APP_GROUP}"
+          python3 "${GITHUB_WORKSPACE}/scripts/package_self_sign_ipa.py" verify \
+            --ipa "${GITHUB_WORKSPACE}/dist/sing-box-${SING_VERSION}-VPN-self-sign.ipa" \
+            --bundle-id "${SELF_SIGN_BUNDLE_ID}" \
+            --app-group "${SELF_SIGN_APP_GROUP}"
 
       - name: Upload build logs
-        if: ${{ steps.build_tipa.outcome == 'failure' }}
+        if: ${{ steps.build_ipa.outcome == 'failure' }}
         uses: actions/upload-artifact@v7
         with:
-          name: build-tipa-logs-${{ needs.check.outputs.version }}
-          path: |
-            ${{ runner.temp }}/xcodebuild-SFI.log
+          name: build-ipa-logs-${{ needs.check.outputs.version }}
+          path: ${{ runner.temp }}/xcodebuild-SFI.log
           if-no-files-found: ignore
 
-      - name: Repackage upstream iOS app as TIPA
-        if: ${{ steps.build_tipa.outcome == 'failure' }}
+      - name: Repackage upstream iOS app as self-sign IPA
+        if: ${{ steps.build_ipa.outcome == 'failure' }}
         env:
           SING_VERSION: ${{ needs.check.outputs.version }}
           TAG_NAME: ${{ needs.check.outputs.tag_name }}
         run: |
           set -euo pipefail
 
-          work_dir="${RUNNER_TEMP}/sfi-tipa"
+          work_dir="${RUNNER_TEMP}/sfi-self-sign-fallback"
           rm -rf "${work_dir}"
-          mkdir -p "${work_dir}/deb" "${work_dir}/root" "${work_dir}/Payload" dist
+          mkdir -p "${work_dir}/deb" "${work_dir}/root" "${work_dir}/Payload" "${GITHUB_WORKSPACE}/dist"
 
           curl -fL \
             "https://github.com/SagerNet/sing-box/releases/download/${TAG_NAME}/SFI-${SING_VERSION}-iphoneos-arm64.deb" \
@@ -235,46 +201,56 @@ jobs:
           cd "${work_dir}/deb"
           ar -x "${work_dir}/SFI.deb"
           tar -xf data.tar.xz -C "${work_dir}/root"
-
           app_path="${work_dir}/root/var/jb/Applications/sing-box.app"
-          if [ ! -d "${app_path}" ]; then
-            echo "Upstream iOS app bundle not found in package." >&2
-            find "${work_dir}/root" -maxdepth 5 -type d | sort >&2
-            exit 1
-          fi
+          test -d "${app_path}"
 
-          cp -rp "${app_path}" "${work_dir}/Payload/"
-          cd "${work_dir}"
-          zip -qry "${GITHUB_WORKSPACE}/dist/sing-box-${SING_VERSION}.tipa" Payload
-
-          cd "${GITHUB_WORKSPACE}"
-          {
-            echo "Source TIPA build failed; repackaged upstream iOS app bundle as TIPA."
-            echo
-            echo -e "SHA256 Checksum:\n$(shasum -a 256 "dist/sing-box-${SING_VERSION}.tipa")"
-          } >> "${GITHUB_STEP_SUMMARY}"
+          python3 "${GITHUB_WORKSPACE}/scripts/package_self_sign_ipa.py" package \
+            --app "${app_path}" \
+            --output "${GITHUB_WORKSPACE}/dist/sing-box-${SING_VERSION}-VPN-self-sign.ipa" \
+            --bundle-id "${SELF_SIGN_BUNDLE_ID}" \
+            --app-group "${SELF_SIGN_APP_GROUP}"
+          python3 "${GITHUB_WORKSPACE}/scripts/package_self_sign_ipa.py" verify \
+            --ipa "${GITHUB_WORKSPACE}/dist/sing-box-${SING_VERSION}-VPN-self-sign.ipa" \
+            --bundle-id "${SELF_SIGN_BUNDLE_ID}" \
+            --app-group "${SELF_SIGN_APP_GROUP}"
 
       - name: Check release files
         run: |
           set -euo pipefail
+          find dist -maxdepth 1 -type f -print | sort
+          test -n "$(find dist -maxdepth 1 -name '*-VPN-self-sign.ipa' -type f -print -quit)"
 
-          find dist -maxdepth 1 -name '*.tipa' -type f -print | sort
-          if [ -z "$(find dist -maxdepth 1 -name '*.tipa' -type f -print -quit)" ]; then
-            echo "No TIPA package was produced." >&2
-            exit 1
-          fi
+      - name: Generate checksums
+        run: |
+          set -euo pipefail
+          (cd dist && shasum -a 256 *-VPN-self-sign.ipa > SHA256SUMS)
+          cat dist/SHA256SUMS >> "${GITHUB_STEP_SUMMARY}"
 
-      - name: Create Release and Upload TIPA
+      - name: Upload self-sign IPA artifact
+        uses: actions/upload-artifact@v7
+        with:
+          name: sing-box-${{ needs.check.outputs.version }}-VPN-self-sign
+          path: |
+            dist/*-VPN-self-sign.ipa
+            dist/SHA256SUMS
+
+      - name: Create Release and Upload self-sign IPA
         uses: softprops/action-gh-release@v3
         with:
           tag_name: ${{ needs.check.outputs.tag_name }}
           name: ${{ needs.check.outputs.version }}
           prerelease: ${{ needs.check.outputs.prerelease == 'true' }}
           body: |
-            Automated iOS build for SagerNet/sing-box ${{ needs.check.outputs.tag_name }}.
+            Automated self-sign-ready iOS IPA for SagerNet/sing-box ${{ needs.check.outputs.tag_name }}.
 
             Upstream release: ${{ needs.check.outputs.upstream_url }}
-          files: dist/*.tipa
+            Bundle ID: `${{ env.SELF_SIGN_BUNDLE_ID }}`
+            App Group: `${{ env.SELF_SIGN_APP_GROUP }}`
+
+            This IPA is unsigned and must be re-signed with a certificate and provisioning profile in LCSign, ESign, AltStore, or another iOS signing tool.
+          files: |
+            dist/*-VPN-self-sign.ipa
+            dist/SHA256SUMS
         env:
           GITHUB_TOKEN: ${{ secrets.GITHUB_TOKEN }}
 
