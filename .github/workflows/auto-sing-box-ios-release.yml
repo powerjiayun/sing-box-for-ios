@@ -32,11 +32,8 @@ jobs:
   check:
     runs-on: ubuntu-latest
     outputs:
-      should_build: ${{ steps.check_release.outputs.should_build }}
-      version: ${{ steps.check_release.outputs.version }}
-      tag_name: ${{ steps.check_release.outputs.tag_name }}
-      prerelease: ${{ steps.check_release.outputs.prerelease }}
-      upstream_url: ${{ steps.check_release.outputs.upstream_url }}
+      matrix: ${{ steps.check_release.outputs.matrix }}
+      any_should_build: ${{ steps.check_release.outputs.any_should_build }}
     steps:
       - name: Check latest upstream release
         id: check_release
@@ -44,73 +41,111 @@ jobs:
           GITHUB_TOKEN: ${{ secrets.GITHUB_TOKEN }}
           REPOSITORY: ${{ github.repository }}
         run: |
+
           set -euo pipefail
 
           upstream_json="$(curl -fsSL \
             -H "Accept: application/vnd.github+json" \
             -H "Authorization: Bearer ${GITHUB_TOKEN}" \
             -H "X-GitHub-Api-Version: 2022-11-28" \
-            "https://api.github.com/repos/SagerNet/sing-box/releases?per_page=1")"
+            "https://api.github.com/repos/SagerNet/sing-box/releases?per_page=100")"
 
-          tag_name="$(jq -r '.[0].tag_name // empty' <<< "${upstream_json}")"
-          prerelease="$(jq -r '.[0].prerelease // false' <<< "${upstream_json}")"
-          upstream_url="$(jq -r '.[0].html_url // empty' <<< "${upstream_json}")"
+          stable_release="$(jq -c '[.[] | select(.draft == false and .prerelease == false)] | sort_by(.published_at) | last // {}' <<< "${upstream_json}")"
+          beta_release="$(jq -c '[.[] | select(.draft == false and .prerelease == true)] | sort_by(.published_at) | last // {}' <<< "${upstream_json}")"
 
-          if [ -z "${tag_name}" ]; then
-            echo "Failed to resolve latest upstream release tag." >&2
-            exit 1
-          fi
+          check_release() {
+            local channel="$1"
+            local release_json="$2"
+            local tag_name version prerelease upstream_url release_status should_build
 
-          version="${tag_name#v}"
-          release_status="$(curl -sS -o /dev/null -w "%{http_code}" \
-            -H "Accept: application/vnd.github+json" \
-            -H "Authorization: Bearer ${GITHUB_TOKEN}" \
-            -H "X-GitHub-Api-Version: 2022-11-28" \
-            "https://api.github.com/repos/${REPOSITORY}/releases/tags/${tag_name}")"
+            tag_name="$(jq -r '.tag_name // empty' <<< "${release_json}")"
+            version="${tag_name#v}"
+            prerelease="$(jq -r '.prerelease // false' <<< "${release_json}")"
+            upstream_url="$(jq -r '.html_url // empty' <<< "${release_json}")"
 
-          if [ "${release_status}" = "200" ]; then
-            should_build=false
-            echo "${tag_name} already exists in ${REPOSITORY}; skipping build." >> "${GITHUB_STEP_SUMMARY}"
-          elif [ "${release_status}" = "404" ]; then
-            should_build=true
-            echo "New upstream release detected: ${tag_name}" >> "${GITHUB_STEP_SUMMARY}"
-          else
-            echo "Unexpected release lookup status: ${release_status}" >&2
-            exit 1
-          fi
+            if [ -z "${tag_name}" ] || [ -z "${version}" ] || [ -z "${upstream_url}" ]; then
+              echo "Failed to resolve latest ${channel} release." >&2
+              return 1
+            fi
+
+            release_status="$(curl -sS -o /dev/null -w "%{http_code}" \
+              -H "Accept: application/vnd.github+json" \
+              -H "Authorization: Bearer ${GITHUB_TOKEN}" \
+              -H "X-GitHub-Api-Version: 2022-11-28" \
+              "https://api.github.com/repos/${REPOSITORY}/releases/tags/${tag_name}")"
+
+            if [ "${release_status}" = "200" ]; then
+              should_build=false
+              echo "${tag_name} (${channel}) already exists in ${REPOSITORY}; skipping build." >> "${GITHUB_STEP_SUMMARY}"
+            elif [ "${release_status}" = "404" ]; then
+              should_build=true
+              echo "New ${channel} release detected: ${tag_name}" >> "${GITHUB_STEP_SUMMARY}"
+            else
+              echo "Unexpected release lookup status for ${tag_name}: ${release_status}" >&2
+              return 1
+            fi
+
+            jq -cn \
+              --arg channel "${channel}" \
+              --arg version "${version}" \
+              --arg tag_name "${tag_name}" \
+              --arg prerelease "${prerelease}" \
+              --arg upstream_url "${upstream_url}" \
+              --arg should_build "${should_build}" \
+              '{channel: $channel, version: $version, tag_name: $tag_name, prerelease: ($prerelease == "true"), upstream_url: $upstream_url, should_build: ($should_build == "true")}'
+          }
+
+          stable_entry="$(check_release stable "${stable_release}")"
+          beta_entry="$(check_release beta "${beta_release}")"
+          matrix_json="$(jq -cn --argjson stable "${stable_entry}" --argjson beta "${beta_entry}" '{include: [$stable, $beta]}')"
+          any_should_build="$(jq -r '[.include[].should_build] | any' <<< "${matrix_json}")"
 
           {
-            echo "should_build=${should_build}"
-            echo "version=${version}"
-            echo "tag_name=${tag_name}"
-            echo "prerelease=${prerelease}"
-            echo "upstream_url=${upstream_url}"
-          } >> "${GITHUB_OUTPUT}"
+            echo "### Release candidates"
+            jq -r '.include[] | "- \(.channel): \(.tag_name), build=\(.should_build)"' <<< "${matrix_json}"
+          } >> "${GITHUB_STEP_SUMMARY}"
+
+          echo "matrix=${matrix_json}" >> "${GITHUB_OUTPUT}"
+          echo "any_should_build=${any_should_build}" >> "${GITHUB_OUTPUT}"
+
 
   build:
     needs: check
-    if: ${{ needs.check.outputs.should_build == 'true' }}
+    if: ${{ needs.check.outputs.any_should_build == 'true' }}
+    name: Build ${{ matrix.channel }} ${{ matrix.version }}
     runs-on: macos-latest
+    strategy:
+      fail-fast: false
+      max-parallel: 2
+      matrix: ${{ fromJSON(needs.check.outputs.matrix) }}
     steps:
+      - name: Skip existing release
+        if: ${{ !matrix.should_build }}
+        run: echo "${{ matrix.tag_name }} already exists, skipping this matrix entry."
+
       - name: Checkout this repo
+        if: ${{ matrix.should_build }}
         uses: actions/checkout@v7
 
       - name: Setup Go
+        if: ${{ matrix.should_build }}
         uses: actions/setup-go@v6
         with:
           go-version: ~1.25.11
 
       - name: Setup Xcode stable
+        if: ${{ matrix.should_build }}
         run: |
           set -euo pipefail
           sudo xcode-select -s /Applications/Xcode.app
           xcodebuild -version >> "${GITHUB_STEP_SUMMARY}"
 
       - name: Build self-sign IPA
+        if: ${{ matrix.should_build }}
         id: build_ipa
         continue-on-error: true
         env:
-          SING_VERSION: ${{ needs.check.outputs.version }}
+          SING_VERSION: ${{ matrix.version }}
         run: |
           set -euo pipefail
 
@@ -175,18 +210,18 @@ jobs:
             --app-group "${SELF_SIGN_APP_GROUP}"
 
       - name: Upload build logs
-        if: ${{ steps.build_ipa.outcome == 'failure' }}
+        if: ${{ matrix.should_build && steps.build_ipa.outcome == 'failure' }}
         uses: actions/upload-artifact@v7
         with:
-          name: build-ipa-logs-${{ needs.check.outputs.version }}
+          name: build-ipa-logs-${{ matrix.version }}
           path: ${{ runner.temp }}/xcodebuild-SFI.log
           if-no-files-found: ignore
 
       - name: Repackage upstream iOS app as self-sign IPA
-        if: ${{ steps.build_ipa.outcome == 'failure' }}
+        if: ${{ matrix.should_build && steps.build_ipa.outcome == 'failure' }}
         env:
-          SING_VERSION: ${{ needs.check.outputs.version }}
-          TAG_NAME: ${{ needs.check.outputs.tag_name }}
+          SING_VERSION: ${{ matrix.version }}
+          TAG_NAME: ${{ matrix.tag_name }}
         run: |
           set -euo pipefail
 
@@ -215,35 +250,39 @@ jobs:
             --app-group "${SELF_SIGN_APP_GROUP}"
 
       - name: Check release files
+        if: ${{ matrix.should_build }}
         run: |
           set -euo pipefail
           find dist -maxdepth 1 -type f -print | sort
           test -n "$(find dist -maxdepth 1 -name '*-VPN-self-sign.ipa' -type f -print -quit)"
 
       - name: Generate checksums
+        if: ${{ matrix.should_build }}
         run: |
           set -euo pipefail
           (cd dist && shasum -a 256 *-VPN-self-sign.ipa > SHA256SUMS)
           cat dist/SHA256SUMS >> "${GITHUB_STEP_SUMMARY}"
 
       - name: Upload self-sign IPA artifact
+        if: ${{ matrix.should_build }}
         uses: actions/upload-artifact@v7
         with:
-          name: sing-box-${{ needs.check.outputs.version }}-VPN-self-sign
+          name: sing-box-${{ matrix.version }}-VPN-self-sign
           path: |
             dist/*-VPN-self-sign.ipa
             dist/SHA256SUMS
 
       - name: Create Release and Upload self-sign IPA
+        if: ${{ matrix.should_build }}
         uses: softprops/action-gh-release@v3
         with:
-          tag_name: ${{ needs.check.outputs.tag_name }}
-          name: ${{ needs.check.outputs.version }}
-          prerelease: ${{ needs.check.outputs.prerelease == 'true' }}
+          tag_name: ${{ matrix.tag_name }}
+          name: ${{ matrix.version }}
+          prerelease: ${{ matrix.prerelease }}
           body: |
-            Automated self-sign-ready iOS IPA for SagerNet/sing-box ${{ needs.check.outputs.tag_name }}.
+            Automated self-sign-ready iOS IPA for SagerNet/sing-box ${{ matrix.tag_name }}.
 
-            Upstream release: ${{ needs.check.outputs.upstream_url }}
+            Upstream release: ${{ matrix.upstream_url }}
             Bundle ID: `${{ env.SELF_SIGN_BUNDLE_ID }}`
             App Group: `${{ env.SELF_SIGN_APP_GROUP }}`
 
@@ -255,6 +294,7 @@ jobs:
           GITHUB_TOKEN: ${{ secrets.GITHUB_TOKEN }}
 
       - name: Delete Old Workflows
+        if: ${{ matrix.should_build }}
         uses: Mattraks/delete-workflow-runs@main
         with:
           retain_days: 7
