@@ -90,7 +90,7 @@ jobs:
   build:
     needs: check
     if: ${{ needs.check.outputs.should_build == 'true' }}
-    runs-on: macos-26
+    runs-on: macos-latest
     steps:
       - name: Checkout this repo
         uses: actions/checkout@v7
