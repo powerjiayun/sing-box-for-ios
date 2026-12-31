@@ -14,7 +14,7 @@ on:
         default: 'group.shawdoor.top'
         type: string
   schedule:
-    - cron: '7,22,37,52 * * * *'
+    - cron: '7 * * * *'
 
 permissions:
   contents: write
