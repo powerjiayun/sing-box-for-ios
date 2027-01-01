@@ -166,7 +166,6 @@ jobs:
       - name: Build self-sign IPA
         if: ${{ matrix.should_build }}
         id: build_ipa
-        continue-on-error: true
         env:
           SING_VERSION: ${{ matrix.version }}
         run: |
@@ -182,6 +181,9 @@ jobs:
           export APPLICATION_NAME=sing-box
           export SCHEME_NAME=SFI
           cd "${HOME}/sing-box"
+
+          python3 "${GITHUB_WORKSPACE}/scripts/patch_trollstore_compatibility.py" \
+            --source "${HOME}/sing-box"
 
           make lib_install
           export PATH="${PATH}:$(go env GOPATH)/bin"
@@ -233,44 +235,12 @@ jobs:
             --app-group "${SELF_SIGN_APP_GROUP}"
 
       - name: Upload build logs
-        if: ${{ matrix.should_build && steps.build_ipa.outcome == 'failure' }}
+        if: ${{ always() && matrix.should_build && steps.build_ipa.outcome == 'failure' }}
         uses: actions/upload-artifact@v7
         with:
           name: build-ipa-logs-${{ matrix.version }}
           path: ${{ runner.temp }}/xcodebuild-SFI.log
           if-no-files-found: ignore
-
-      - name: Repackage upstream iOS app as self-sign IPA
-        if: ${{ matrix.should_build && steps.build_ipa.outcome == 'failure' }}
-        env:
-          SING_VERSION: ${{ matrix.version }}
-          TAG_NAME: ${{ matrix.tag_name }}
-        run: |
-          set -euo pipefail
-
-          work_dir="${RUNNER_TEMP}/sfi-self-sign-fallback"
-          rm -rf "${work_dir}"
-          mkdir -p "${work_dir}/deb" "${work_dir}/root" "${work_dir}/Payload" "${GITHUB_WORKSPACE}/dist"
-
-          curl --fail --location --retry 6 --retry-delay 5 --retry-max-time 120 --retry-connrefused \
-            "https://github.com/SagerNet/sing-box/releases/download/${TAG_NAME}/SFI-${SING_VERSION}-iphoneos-arm64.deb" \
-            -o "${work_dir}/SFI.deb"
-
-          cd "${work_dir}/deb"
-          ar -x "${work_dir}/SFI.deb"
-          tar -xf data.tar.xz -C "${work_dir}/root"
-          app_path="${work_dir}/root/var/jb/Applications/sing-box.app"
-          test -d "${app_path}"
-
-          python3 "${GITHUB_WORKSPACE}/scripts/package_self_sign_ipa.py" package \
-            --app "${app_path}" \
-            --output "${GITHUB_WORKSPACE}/dist/sing-box-${SING_VERSION}-VPN-self-sign.ipa" \
-            --bundle-id "${SELF_SIGN_BUNDLE_ID}" \
-            --app-group "${SELF_SIGN_APP_GROUP}"
-          python3 "${GITHUB_WORKSPACE}/scripts/package_self_sign_ipa.py" verify \
-            --ipa "${GITHUB_WORKSPACE}/dist/sing-box-${SING_VERSION}-VPN-self-sign.ipa" \
-            --bundle-id "${SELF_SIGN_BUNDLE_ID}" \
-            --app-group "${SELF_SIGN_APP_GROUP}"
 
       - name: Check release files
         if: ${{ matrix.should_build }}
