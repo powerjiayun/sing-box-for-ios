@@ -113,14 +113,14 @@ jobs:
           APP_PATH="DerivedData/Build/Products/Release-iphoneos/$APPLICATION_NAME.app"
           python3 "${GITHUB_WORKSPACE}/scripts/package_self_sign_ipa.py" package \
             --app "$APP_PATH" \
-            --output "${GITHUB_WORKSPACE}/${APPLICATION_NAME}-${{ inputs.tag_name }}-VPN-self-sign.ipa" \
+            --output "${GITHUB_WORKSPACE}/${APPLICATION_NAME}-${{ inputs.tag_name }}-self-sign.ipa" \
             --bundle-id "$SELF_SIGN_BUNDLE_ID" \
             --app-group "$SELF_SIGN_APP_GROUP"
           python3 "${GITHUB_WORKSPACE}/scripts/package_self_sign_ipa.py" verify \
-            --ipa "${GITHUB_WORKSPACE}/${APPLICATION_NAME}-${{ inputs.tag_name }}-VPN-self-sign.ipa" \
+            --ipa "${GITHUB_WORKSPACE}/${APPLICATION_NAME}-${{ inputs.tag_name }}-self-sign.ipa" \
             --bundle-id "$SELF_SIGN_BUNDLE_ID" \
             --app-group "$SELF_SIGN_APP_GROUP"
-          echo -e "SHA256 Checksum: \n$(shasum -a 256 "${GITHUB_WORKSPACE}/${APPLICATION_NAME}-${{ inputs.tag_name }}-VPN-self-sign.ipa")" >> $GITHUB_STEP_SUMMARY
+          echo -e "SHA256 Checksum: \n$(shasum -a 256 "${GITHUB_WORKSPACE}/${APPLICATION_NAME}-${{ inputs.tag_name }}-self-sign.ipa")" >> $GITHUB_STEP_SUMMARY
 
           rm -rf DerivedData
           rm -rf ~/sing-box
@@ -174,14 +174,14 @@ jobs:
           APP_PATH="DerivedData/Build/Products/Release-iphoneos/$APPLICATION_NAME.app"
           python3 "${GITHUB_WORKSPACE}/scripts/package_self_sign_ipa.py" package \
             --app "$APP_PATH" \
-            --output "${GITHUB_WORKSPACE}/${APPLICATION_NAME}-reF1nd-${{ inputs.tag_name }}-VPN-self-sign.ipa" \
+            --output "${GITHUB_WORKSPACE}/${APPLICATION_NAME}-reF1nd-${{ inputs.tag_name }}-self-sign.ipa" \
             --bundle-id "io.nekohasekai.sfavt-reF1nd" \
             --app-group "$SELF_SIGN_APP_GROUP"
           python3 "${GITHUB_WORKSPACE}/scripts/package_self_sign_ipa.py" verify \
-            --ipa "${GITHUB_WORKSPACE}/${APPLICATION_NAME}-reF1nd-${{ inputs.tag_name }}-VPN-self-sign.ipa" \
+            --ipa "${GITHUB_WORKSPACE}/${APPLICATION_NAME}-reF1nd-${{ inputs.tag_name }}-self-sign.ipa" \
             --bundle-id "io.nekohasekai.sfavt-reF1nd" \
             --app-group "$SELF_SIGN_APP_GROUP"
-          echo -e "SHA256 Checksum: \n$(shasum -a 256 "${GITHUB_WORKSPACE}/${APPLICATION_NAME}-reF1nd-${{ inputs.tag_name }}-VPN-self-sign.ipa")" >> $GITHUB_STEP_SUMMARY
+          echo -e "SHA256 Checksum: \n$(shasum -a 256 "${GITHUB_WORKSPACE}/${APPLICATION_NAME}-reF1nd-${{ inputs.tag_name }}-self-sign.ipa")" >> $GITHUB_STEP_SUMMARY
 
           rm -rf DerivedData
           rm -rf ~/sing-box
@@ -192,7 +192,7 @@ jobs:
           tag_name: v${{ inputs.tag_name }}
           name: ${{ inputs.tag_name }}
           prerelease: ${{ inputs.prerelease == 'true' }}
-          files: sing-box-*-VPN-self-sign.ipa
+          files: sing-box-*-self-sign.ipa
         env:
           GITHUB_TOKEN: ${{ secrets.GITHUB_TOKEN }}
 

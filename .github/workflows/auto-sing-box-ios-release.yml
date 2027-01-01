@@ -236,12 +236,12 @@ jobs:
           test -d "${app_path}"
           python3 "${GITHUB_WORKSPACE}/scripts/package_self_sign_ipa.py" package \
             --app "${app_path}" \
-            --output "${GITHUB_WORKSPACE}/dist/sing-box-${SING_VERSION}-VPN-self-sign.ipa" \
+            --output "${GITHUB_WORKSPACE}/dist/sing-box-${SING_VERSION}-self-sign.ipa" \
             --bundle-id "${SELF_SIGN_BUNDLE_ID}" \
             --app-group "${SELF_SIGN_APP_GROUP}" \
             --adhoc-sign
           python3 "${GITHUB_WORKSPACE}/scripts/package_self_sign_ipa.py" verify \
-            --ipa "${GITHUB_WORKSPACE}/dist/sing-box-${SING_VERSION}-VPN-self-sign.ipa" \
+            --ipa "${GITHUB_WORKSPACE}/dist/sing-box-${SING_VERSION}-self-sign.ipa" \
             --bundle-id "${SELF_SIGN_BUNDLE_ID}" \
             --app-group "${SELF_SIGN_APP_GROUP}" \
             --allow-adhoc-sign
@@ -259,22 +259,22 @@ jobs:
         run: |
           set -euo pipefail
           find dist -maxdepth 1 -type f -print | sort
-          test -n "$(find dist -maxdepth 1 -name '*-VPN-self-sign.ipa' -type f -print -quit)"
+          test -n "$(find dist -maxdepth 1 -name '*-self-sign.ipa' -type f -print -quit)"
 
       - name: Generate checksums
         if: ${{ matrix.should_build }}
         run: |
           set -euo pipefail
-          (cd dist && shasum -a 256 *-VPN-self-sign.ipa > SHA256SUMS)
+          (cd dist && shasum -a 256 *-self-sign.ipa > SHA256SUMS)
           cat dist/SHA256SUMS >> "${GITHUB_STEP_SUMMARY}"
 
       - name: Upload self-sign IPA artifact
         if: ${{ matrix.should_build }}
         uses: actions/upload-artifact@v7
         with:
-          name: sing-box-${{ matrix.version }}-VPN-self-sign
+          name: sing-box-${{ matrix.version }}-self-sign
           path: |
-            dist/*-VPN-self-sign.ipa
+            dist/*-self-sign.ipa
             dist/SHA256SUMS
 
       - name: Create Release and Upload self-sign IPA
@@ -293,7 +293,7 @@ jobs:
 
             This IPA has a minimal ad-hoc signature with the App Group entitlement retained for TrollStore. LCSign, ESign, AltStore, or another iOS signing tool can replace it with the user's certificate and provisioning profile.
           files: |
-            dist/*-VPN-self-sign.ipa
+            dist/*-self-sign.ipa
             dist/SHA256SUMS
         env:
           GITHUB_TOKEN: ${{ secrets.GITHUB_TOKEN }}

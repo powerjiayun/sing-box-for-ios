@@ -86,14 +86,14 @@ jobs:
           APP_PATH="packages/Applications/$APPLICATION_NAME.app"
           python3 "${GITHUB_WORKSPACE}/scripts/package_self_sign_ipa.py" package \
             --app "$APP_PATH" \
-            --output "${GITHUB_WORKSPACE}/${APPLICATION_NAME}-${{ env.SING_VERSION }}-VPN-self-sign.ipa" \
+            --output "${GITHUB_WORKSPACE}/${APPLICATION_NAME}-${{ env.SING_VERSION }}-self-sign.ipa" \
             --bundle-id "$SELF_SIGN_BUNDLE_ID" \
             --app-group "$SELF_SIGN_APP_GROUP"
           python3 "${GITHUB_WORKSPACE}/scripts/package_self_sign_ipa.py" verify \
-            --ipa "${GITHUB_WORKSPACE}/${APPLICATION_NAME}-${{ env.SING_VERSION }}-VPN-self-sign.ipa" \
+            --ipa "${GITHUB_WORKSPACE}/${APPLICATION_NAME}-${{ env.SING_VERSION }}-self-sign.ipa" \
             --bundle-id "$SELF_SIGN_BUNDLE_ID" \
             --app-group "$SELF_SIGN_APP_GROUP"
-          echo -e "SHA256 Checksum: \n$(shasum -a 256 "${GITHUB_WORKSPACE}/${APPLICATION_NAME}-${{ env.SING_VERSION }}-VPN-self-sign.ipa")" >> $GITHUB_STEP_SUMMARY
+          echo -e "SHA256 Checksum: \n$(shasum -a 256 "${GITHUB_WORKSPACE}/${APPLICATION_NAME}-${{ env.SING_VERSION }}-self-sign.ipa")" >> $GITHUB_STEP_SUMMARY
 
       - name: Create Release and Upload self-sign IPA
         if: ${{ env.SING_VERSION_MATCH != 'true' }}
@@ -101,7 +101,7 @@ jobs:
         with:
           tag_name: v${{ env.SING_VERSION }}
           name: ${{ env.SING_VERSION }}
-          files: sing-box-${{ env.SING_VERSION }}-VPN-self-sign.ipa
+          files: sing-box-${{ env.SING_VERSION }}-self-sign.ipa
         env:
           GITHUB_TOKEN: ${{ secrets.GITHUB_TOKEN }}
 

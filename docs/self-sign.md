@@ -6,7 +6,7 @@
 
 每个版本的 Release 包含以下文件。
 
-- `sing-box-<version>-VPN-self-sign.ipa` 是只保留主应用和 Packet Tunnel VPN 扩展的 IPA。
+- `sing-box-<version>-self-sign.ipa` 是只保留主应用和 Packet Tunnel VPN 扩展的 IPA。
 - `SHA256SUMS` 用于核对下载完整性。
 
 包在自动构建时会完成以下准备。
@@ -28,7 +28,7 @@
 
 ```sh
 python3 scripts/package_self_sign_ipa.py verify \
-  --ipa sing-box-1.15.0-beta.6-VPN-self-sign.ipa \
+  --ipa sing-box-1.15.0-beta.6-self-sign.ipa \
   --bundle-id io.nekohasekai.sfamt \
   --app-group group.shawdoor.top
 ```
