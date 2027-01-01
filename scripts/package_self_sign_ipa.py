@@ -1,8 +1,8 @@
 #!/usr/bin/env python3
 """Prepare and verify an iOS IPA for on-device re-signing.
 
-The package is deliberately unsigned. A signing tool such as LCSign, ESign,
-or AltStore must replace the signatures and embed the provisioning profile.
+The package can carry a minimal ad-hoc signature. A re-signing tool can
+replace the signatures and embed the user's provisioning profile.
 The app metadata is made consistent with the bundle ID and App Group that the
 signing profile is expected to use.
 """
@@ -208,7 +208,7 @@ def copy_app(app: Path, destination: Path) -> None:
 
 def _write_entitlements(path: Path, app_group: str) -> None:
     path.write_bytes(plistlib.dumps({
-        "com.apple.developer.networking.networkextension": [VPN_POINT.removeprefix("com.apple.networkextension.")],
+        "com.apple.developer.networking.networkextension": ["packet-tunnel-provider"],
         "com.apple.security.application-groups": [app_group],
     }, fmt=plistlib.FMT_XML, sort_keys=False))
 
@@ -265,15 +265,17 @@ def verify_adhoc_signature(app: Path, app_group: str) -> None:
     )
     if result.returncode != 0:
         die(f"ad-hoc signature verification failed: {result.stderr.strip()}")
-    entitlements = subprocess.run(
-        ["codesign", "-d", "--entitlements", "-", str(app)],
-        check=False,
-        capture_output=True,
-        text=True,
-    )
-    output = entitlements.stdout + entitlements.stderr
-    if app_group not in output or "com.apple.security.application-groups" not in output:
-        die("ad-hoc signature does not contain the requested App Group")
+    for bundle in (app, *app.rglob("*.appex")):
+        result = subprocess.run(
+            ["codesign", "-d", "--entitlements", "-", "--xml", str(bundle)],
+            capture_output=True,
+            check=True,
+        )
+        entitlements = plistlib.loads(result.stdout)
+        if entitlements.get("com.apple.security.application-groups") != [app_group]:
+            die(f"{bundle.name} signature has an unexpected App Group")
+        if entitlements.get("com.apple.developer.networking.networkextension") != ["packet-tunnel-provider"]:
+            die(f"{bundle.name} signature lacks the packet tunnel provider entitlement")
 
 
 def zip_payload(work: Path, output: Path) -> None:
@@ -329,7 +331,9 @@ def verify(ipa: Path, bundle_id: str, app_group: str, *, allow_adhoc: bool = Fal
             die(f"corrupt ZIP archive: {ipa}")
         names = archive.namelist()
         app_name = payload_app_name(names)
-        forbidden = [name for name in names if name.endswith("embedded.mobileprovision") or "/_CodeSignature/" in name]
+        if any(name.endswith("embedded.mobileprovision") for name in names):
+            die("output still contains a provisioning profile")
+        forbidden = [name for name in names if "/_CodeSignature/" in name]
         if forbidden and not allow_adhoc:
             die(f"unsigned output contains stale signatures: {forbidden[:3]}")
         with tempfile.TemporaryDirectory(prefix="sing-box-self-sign-verify-") as temporary:

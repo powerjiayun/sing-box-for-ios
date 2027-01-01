@@ -4,6 +4,7 @@ from __future__ import annotations
 
 import argparse
 import plistlib
+import re
 from pathlib import Path
 
 
@@ -276,7 +277,11 @@ def patch_new_profile_menu(root: Path) -> None:
             raise SystemExit(f"menuContent end context not found: {path}")
         text = text.replace(old_end, new_end, 1)
         start = text.index("        private func handleFileImport")
-        end = text.index("    #endif\n\n    #if !os(tvOS)\n        private func handleQRScanResult", start)
+        # Keep upstream's BPF decoder (LibboxProfileContent or ProfileContent).
+        decoder = re.search(r"^                    let content = try (?:Libbox)?ProfileContent\.from\(data\)$", text[start:], re.M)
+        if not decoder:
+            raise SystemExit(f"BPF decoder context not found: {path}")
+        end = start + decoder.start()
         function = '''        private func handleFileImport(_ result: Result<[URL], Error>) {
             Task { @MainActor in
                 do {
@@ -291,28 +296,6 @@ def patch_new_profile_menu(root: Path) -> None:
                     }
 
                     let data = try await BlockingIO.run { try url.readProfileData() }
-                    let content = try LibboxProfileContent.from(data)
-                    alert = AlertState(
-                        title: String(localized: "Import Profile"),
-                        message: String(localized: "Are you sure to import profile \\(content.name)?"),
-                        primaryButton: .default(String(localized: "Import")) {
-                            Task {
-                                do {
-                                    try await content.importProfile()
-                                    environments.profileUpdate.send()
-                                    complete()
-                                } catch {
-                                    alert = AlertState(action: "import profile", error: error)
-                                }
-                            }
-                        },
-                        secondaryButton: .cancel()
-                    )
-                } catch {
-                    alert = AlertState(action: "read imported profile file", error: error)
-                }
-            }
-        }
 '''
         text = text[:start] + function + text[end:]
     path.write_text(text, encoding="utf-8")
@@ -322,11 +305,13 @@ def patch_main_view(root: Path) -> None:
     path = root / "SFI/MainView.swift"
     text = path.read_text(encoding="utf-8")
     if "@State private var localImport" not in text:
-        text = text.replace(
-            "    @State private var importProfile: LibboxProfileContent?\n",
-            "    @State private var importProfile: LibboxProfileContent?\n    @State private var localImport: NewProfileView.LocalImportRequest?\n",
-            1,
+        text, count = re.subn(
+            r"^    @State private var importProfile: (?:Libbox)?ProfileContent\?$",
+            r"\g<0>\n    @State private var localImport: NewProfileView.LocalImportRequest?",
+            text, flags=re.M,
         )
+        if count != 1:
+            raise SystemExit(f"importProfile state context not found: {path}")
         sheet = '''            .sheet(isPresented: $showConnections) {
                 ConnectionsSheetContent()
             }

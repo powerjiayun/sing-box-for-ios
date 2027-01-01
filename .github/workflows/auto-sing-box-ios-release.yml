@@ -154,21 +154,19 @@ jobs:
         if: ${{ matrix.should_build }}
         uses: actions/setup-go@v6
         with:
-          go-version: ~1.26.11
+          go-version: "1.26.11"
+          cache: false
 
       - name: Setup Xcode stable
         if: ${{ matrix.should_build }}
         run: |
           set -euo pipefail
-          # Xcode 26.6 can crash while registering this project's Swift
-          # package graph. Prefer an installed earlier Xcode and fall back to
-          # the image default when no compatible version is available.
+          # Prefer the local test toolchain when present. The current Swift
+          # dependencies need a newer compiler than Xcode 16 provides.
           selected_xcode=""
           for candidate in \
+            /Applications/Xcode_27.3.app \
             /Applications/Xcode_26.5.app \
-            /Applications/Xcode_16.4.app \
-            /Applications/Xcode_16.3.app \
-            /Applications/Xcode_16.2.app \
             /Applications/Xcode.app; do
             if [ -d "${candidate}" ]; then
               selected_xcode="${candidate}"
@@ -188,139 +186,18 @@ jobs:
         run: |
           set -euo pipefail
 
-          mkdir -p "${GITHUB_WORKSPACE}/dist"
-          cd "${HOME}"
-          echo "sing-box-v${SING_VERSION}" >> "${GITHUB_STEP_SUMMARY}"
-          git clone -b "v${SING_VERSION}" --recurse-submodules --shallow-submodules --depth 1 \
-            https://github.com/SagerNet/sing-box.git
-
-          export XCODEPROJ_NAME=sing-box
-          export APPLICATION_NAME=sing-box
-          export SCHEME_NAME=SFI
-          cd "${HOME}/sing-box"
-
-          if [ ! -f cmd/internal/build_libbox/main.go ]; then
-            echo "This sing-box release uses sing-ffi. Updating the Apple client to its matching main project."
-            git -C clients/apple fetch --depth 1 origin main
-            git -C clients/apple checkout --detach FETCH_HEAD
-          fi
-
-          cd "${HOME}/sing-box/clients/apple"
-
-          if git apply --check --whitespace=nowarn \
-            "${GITHUB_WORKSPACE}/patches/sfi-import-fix.patch"; then
-            git apply --whitespace=nowarn \
-              "${GITHUB_WORKSPACE}/patches/sfi-import-fix.patch"
-          else
-            echo "Static ImportFix did not match this upstream revision. Applying the version-aware patcher."
-            python3 "${GITHUB_WORKSPACE}/scripts/patch_import_fix.py" \
-              --source "${HOME}/sing-box/clients/apple"
-          fi
-          python3 "${GITHUB_WORKSPACE}/scripts/patch_trollstore_compatibility.py" \
-            --source "${HOME}/sing-box/clients/apple"
-          # Xcode 26.6 crashes when the project contains both the current
-          # BinaryCodable package and LegacyBinaryCodable, whose manifests
-          # share the same package name. Keep the pinned legacy implementation
-          # as a local package so the preparation script can give it a unique
-          # package identity before Xcode registers the graph.
-          legacy_package="${HOME}/sing-box/clients/apple/Frameworks/LegacyBinaryCodable"
-          if [ ! -f "${legacy_package}/Package.swift" ]; then
-            git clone --depth 1 --branch 2.0.3 \
-              https://github.com/christophhagen/LegacyBinaryCodable.git \
-              "${legacy_package}"
-          fi
-          perception_package="${HOME}/sing-box/clients/apple/Frameworks/SwiftPerception"
-          if [ ! -f "${perception_package}/Package.swift" ]; then
-            git clone --depth 1 --branch 2.0.12 \
-              https://github.com/pointfreeco/swift-perception.git \
-              "${perception_package}"
-          fi
-          python3 "${GITHUB_WORKSPACE}/scripts/prepare_xcode_build.py" \
-            --source "${HOME}/sing-box/clients/apple"
-
-          export PATH="${PATH}:$(go env GOPATH)/bin"
-          cd "${HOME}/sing-box"
-          if [ -f cmd/internal/build_libbox/main.go ]; then
-            make lib_install
-            go run ./cmd/internal/build_libbox -target apple -platform ios
-            mv Libbox.xcframework clients/apple
-          else
-            GOTOOLCHAIN=local make lib_apple TARGET=ios/arm64 VERSION="${SING_VERSION}" \
-              OUT="${HOME}/sing-box/clients/apple/Frameworks"
-            test -f clients/apple/Frameworks/Libbox/Package.swift
-            test -d clients/apple/Frameworks/Libbox/CLibbox.xcframework
-          fi
-          cd clients/apple
-
-          build_log="${RUNNER_TEMP}/xcodebuild-SFI.log"
-          spm_path="${RUNNER_TEMP}/sing-box-swiftpm"
-          rm -rf "${spm_path}"
-          mkdir -p "${spm_path}"
-          : > "${build_log}"
-          if ! xcodebuild \
-            -resolvePackageDependencies \
-            -project "${XCODEPROJ_NAME}.xcodeproj" \
-            -scheme "${SCHEME_NAME}" \
-            -clonedSourcePackagesDirPath "${spm_path}" \
-            -disablePackageRepositoryCache \
-            -skipPackageUpdates \
-            -skipPackagePluginValidation \
-            -skipMacroValidation \
-            2>&1 | tee -a "${build_log}"; then
+          log="${RUNNER_TEMP}/xcodebuild-SFI.log"
+          if ! bash scripts/build_ios.sh "$SING_VERSION" 2>&1 | tee "$log"; then
             {
-              echo "### Swift Package resolution failed"
-              echo
+              echo "### iOS build failed"
               echo '```text'
-              tail -n 200 "${build_log}"
+              grep -E 'error:|fatal:|^error |^No matching' "$log" | cut -c1-500 | sed -n '1,20p' || true
+              tail -n 25 "$log" | cut -c1-500
               echo '```'
-            } >> "${GITHUB_STEP_SUMMARY}"
+            } >> "$GITHUB_STEP_SUMMARY"
             exit 1
           fi
-          if ! xcodebuild \
-            -project "${XCODEPROJ_NAME}.xcodeproj" \
-            -scheme "${SCHEME_NAME}" \
-            -destination 'generic/platform=iOS' \
-            -configuration Release \
-            -sdk iphoneos \
-            -derivedDataPath DerivedData \
-            -clonedSourcePackagesDirPath "${spm_path}" \
-            -disableAutomaticPackageResolution \
-            -skipPackagePluginValidation \
-            -skipMacroValidation \
-            build \
-            STRIP_INSTALLED_PRODUCT=NO \
-            ARCHS=arm64 \
-            ONLY_ACTIVE_ARCH=YES \
-            CODE_SIGNING_ALLOWED=NO \
-            CODE_SIGNING_REQUIRED=NO \
-            CODE_SIGN_IDENTITY="" \
-            PROVISIONING_PROFILE_SPECIFIER="" \
-            COMPILER_INDEX_STORE_ENABLE=NO \
-            SWIFT_SERIALIZE_DEBUGGING_OPTIONS=NO \
-            2>&1 | tee -a "${build_log}"; then
-            {
-              echo "### xcodebuild failed"
-              echo
-              echo '```text'
-              tail -n 200 "${build_log}"
-              echo '```'
-            } >> "${GITHUB_STEP_SUMMARY}"
-            exit 1
-          fi
-
-          app_path="DerivedData/Build/Products/Release-iphoneos/${APPLICATION_NAME}.app"
-          test -d "${app_path}"
-          python3 "${GITHUB_WORKSPACE}/scripts/package_self_sign_ipa.py" package \
-            --app "${app_path}" \
-            --output "${GITHUB_WORKSPACE}/dist/sing-box-${SING_VERSION}-self-sign.ipa" \
-            --bundle-id "${SELF_SIGN_BUNDLE_ID}" \
-            --app-group "${SELF_SIGN_APP_GROUP}" \
-            --adhoc-sign
-          python3 "${GITHUB_WORKSPACE}/scripts/package_self_sign_ipa.py" verify \
-            --ipa "${GITHUB_WORKSPACE}/dist/sing-box-${SING_VERSION}-self-sign.ipa" \
-            --bundle-id "${SELF_SIGN_BUNDLE_ID}" \
-            --app-group "${SELF_SIGN_APP_GROUP}" \
-            --allow-adhoc-sign
+          grep -E '^sing-box [0-9]|^Apple client |^verified ' "$log" >> "$GITHUB_STEP_SUMMARY"
 
       - name: Upload build logs
         if: ${{ always() && matrix.should_build && steps.build_ipa.outcome == 'failure' }}
@@ -334,15 +211,12 @@ jobs:
         if: ${{ matrix.should_build }}
         run: |
           set -euo pipefail
-          find dist -maxdepth 1 -type f -print | sort
-          test -n "$(find dist -maxdepth 1 -name '*-self-sign.ipa' -type f -print -quit)"
-
-      - name: Generate checksums
-        if: ${{ matrix.should_build }}
-        run: |
-          set -euo pipefail
-          (cd dist && shasum -a 256 *-self-sign.ipa > SHA256SUMS)
-          cat dist/SHA256SUMS >> "${GITHUB_STEP_SUMMARY}"
+          cd dist
+          packages=(*.ipa)
+          test "${#packages[@]}" -eq 1
+          test -f "sing-box-${{ matrix.version }}-self-sign.ipa"
+          shasum -c SHA256SUMS
+          cat SHA256SUMS >> "${GITHUB_STEP_SUMMARY}"
 
       - name: Upload self-sign IPA artifact
         if: ${{ matrix.should_build }}
@@ -350,7 +224,7 @@ jobs:
         with:
           name: sing-box-${{ matrix.version }}-self-sign
           path: |
-            dist/*-self-sign.ipa
+            dist/sing-box-${{ matrix.version }}-self-sign.ipa
             dist/SHA256SUMS
 
       - name: Create Release and Upload self-sign IPA
@@ -369,7 +243,7 @@ jobs:
 
             This IPA has a minimal ad-hoc signature with the App Group entitlement retained for TrollStore. LCSign, ESign, AltStore, or another iOS signing tool can replace it with the user's certificate and provisioning profile.
           files: |
-            dist/*-self-sign.ipa
+            dist/sing-box-${{ matrix.version }}-self-sign.ipa
             dist/SHA256SUMS
         env:
           GITHUB_TOKEN: ${{ secrets.GITHUB_TOKEN }}

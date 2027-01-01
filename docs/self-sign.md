@@ -18,19 +18,31 @@
 - 移除上游 iCloud 容器声明，避免与自签描述文件不匹配。
 - 开启 `Documents` 文件共享和原地打开。
 - 注册 `.json` 与 `.jsonc` 配置文件类型。
-- 删除旧的嵌入描述文件和代码签名，交由手机上的签名工具重新签名。
+- 删除旧的描述文件和签名，为主应用和扩展写入临时签名，并分别校验共享组和 `packet-tunnel-provider` 权限。
 
 ## Actions 参数
 
 定时构建每小时第 7 分和第 37 分运行，使用上述默认值，并且每次只构建一个最新 Beta IPA。手动运行 `Auto build latest sing-box iOS release` 时可以覆盖 `bundle_id`、`app_group`，也可以把 `channel` 选为 `stable` 构建最新正式版。参数必须与签名工具最终使用的 Bundle ID 和 App Group 完全一致，否则应用可能在启动时因共享目录不匹配而闪退。
 
-## 本地验证
+## 本地构建和验证
+
+在安装了 Xcode、Git、Python 3 和 Go 1.26.11 的 Mac 上，从仓库根目录运行与 Actions 相同的脚本。版本号不带 `v` 前缀。
 
 ```sh
-python3 scripts/package_self_sign_ipa.py verify \
-  --ipa sing-box-1.15.0-beta.6-self-sign.ipa \
-  --bundle-id io.nekohasekai.sfamt \
-  --app-group group.shawdoor.top
+bash scripts/build_ios.sh 1.15.0-beta.8
 ```
 
-IPA 只是自签准备包。签名完成后，首次启动前还要在系统设置中信任对应开发者，并在应用内重新选择配置文件。
+脚本从指定的内核标签开始构建。若 sing-ffi 内核引用的 Apple 子模块仍使用旧版 gomobile 接口，脚本会在 Apple 的 `dev` 分支查找相同版本的发布提交。没有匹配项时会在编译前停止。正式版的 gomobile 内核继续使用标签中指定的 Apple 子模块。
+
+IPA 和校验文件保存在 `dist/`。如需覆盖默认签名参数，在运行前设置 `SELF_SIGN_BUNDLE_ID` 和 `SELF_SIGN_APP_GROUP`。下面的命令可以用默认参数单独复验产物。
+
+```sh
+(cd dist && shasum -a 256 -c SHA256SUMS)
+python3 scripts/package_self_sign_ipa.py verify \
+  --ipa dist/sing-box-1.15.0-beta.8-self-sign.ipa \
+  --bundle-id io.nekohasekai.sfamt \
+  --app-group group.shawdoor.top \
+  --allow-adhoc-sign
+```
+
+同一个 IPA 可供 TrollStore 安装测试和 LCSign 重签。临时签名不能直接用于普通 iOS 安装。重签时主应用和扩展都需要匹配的共享组和 VPN 权限。拥有同一共享组权限的其他应用也可能访问其中的配置。验包只检查文件结构、签名和权限，启动、配置导入和 VPN 连接还需在目标设备上验证。
