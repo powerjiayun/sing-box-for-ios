@@ -1,0 +1,226 @@
+diff --git a/Library/Network/OutboundGroup.swift b/Library/Network/OutboundGroup.swift
+--- a/Library/Network/OutboundGroup.swift
++++ b/Library/Network/OutboundGroup.swift
+@@ -27,7 +27,7 @@
+             selected: goGroup.selected,
+             selectable: goGroup.selectable,
+             isExpand: goGroup.isExpand,
+-            items: goGroup.items.map(OutboundGroupItem.init)
++            items: OutboundGroupItem.decode(goGroup.items)
+         )
+     }
+ }
+@@ -48,12 +48,29 @@
+     }
+ 
+     public init(_ item: Libbox.OutboundGroupItem) {
+-        self.init(
+-            tag: item.tag,
+-            type: item.type,
+-            urlTestTime: Date(timeIntervalSince1970: Double(item.urlTestTime)),
+-            urlTestDelay: UInt16(item.urlTestDelay)
+-        )
++        self.init(item, displayType: proxyDisplayType(item.type))
++    }
++
++    private init(_ item: Libbox.OutboundGroupItem, displayType: String) {
++        tag = item.tag
++        type = item.type
++        self.displayType = displayType
++        urlTestTime = Date(timeIntervalSince1970: Double(item.urlTestTime))
++        urlTestDelay = UInt16(item.urlTestDelay)
++    }
++
++    // Libbox returns a fixed label for each protocol. Cross the Swift/Go
++    // boundary once per distinct type, without retaining node data.
++    public static func decode(_ items: [Libbox.OutboundGroupItem]) -> [Self] {
++        var names: [String: String] = [:]
++        return items.map { item in
++            if let name = names[item.type] {
++                return Self(item, displayType: name)
++            }
++            let name = proxyDisplayType(item.type)
++            names[item.type] = name
++            return Self(item, displayType: name)
++        }
+     }
+ 
+     public var delayString: String {
+diff --git a/ApplicationLibrary/Views/Groups/GroupListView.swift b/ApplicationLibrary/Views/Groups/GroupListView.swift
+--- a/ApplicationLibrary/Views/Groups/GroupListView.swift
++++ b/ApplicationLibrary/Views/Groups/GroupListView.swift
+@@ -23,28 +23,9 @@
+                     Text("Loading...")
+                 } else {
+                     #if os(iOS)
+-                        ScrollViewReader { proxy in
+-                            ScrollView {
+-                                LazyVStack(spacing: 0, pinnedViews: [.sectionHeaders]) {
+-                                    ForEach(viewModel.groups, id: \.tag) { group in
+-                                        Section {
+-                                            GroupContentView(group: group)
+-                                                .padding(.bottom, 14)
+-                                        } header: {
+-                                            GroupHeaderView(group: group, scrollProxy: proxy)
+-                                                .id(group.tag)
+-                                        }
+-                                    }
+-                                }
+-                                .padding(16)
+-                            }
+-                            .coordinateSpace(name: Space.list)
+-                            .background(Color(uiColor: .systemGroupedBackground))
+-                            .safeAreaInset(edge: .bottom, spacing: 0) {
+-                                if bottomInset > 0 {
+-                                    Color.clear.frame(height: bottomInset)
+-                                }
+-                            }
++                        let groups = viewModel.groups
++                        GeometryReader { viewport in
++                            groupList(groups, width: viewport.size.width)
+                         }
+                     #elseif os(tvOS)
+                         ScrollView {
+@@ -88,6 +69,11 @@
+             .alert($viewModel.alert)
+             .onAppear {
+                 viewModel.connect()
++                // The dashboard already subscribes to groups. Use the same
++                // in-memory snapshot while the live observation starts.
++                if viewModel.isLoading, let groups = environments.commandClient.groups {
++                    viewModel.setGroups(groups)
++                }
+             }
+             .task {
+                 for await groups in Perceptions({ environments.commandClient.groups }) {
+@@ -96,4 +82,49 @@
+             }
+         }
+     }
++
++    #if os(iOS)
++        private func groupList(_ groups: [OutboundGroup], width: CGFloat) -> some View {
++            // The list and the card each inset their content by 16 per side.
++            let spacing = GroupsLayout.itemSpacing
++            let itemWidth = GroupsLayout.itemMinWidth
++            let columns = max(2, Int((width - 64 + spacing) / (itemWidth + spacing)))
++            return ScrollViewReader { proxy in
++                ScrollView {
++                    LazyVStack(spacing: 0, pinnedViews: [.sectionHeaders]) {
++                        ForEach(groups, id: \.tag) { group in
++                            Section {
++                                if group.isExpand {
++                                    // Give the outer lazy stack independent blocks instead
++                                    // of asking it to measure an entire expanded grid.
++                                    let size = columns * 8
++                                    let count = (group.items.count + size - 1) / size
++                                    ForEach(0 ..< count, id: \.self) { index in
++                                        let start = index * size
++                                        let end = min(start + size, group.items.count)
++                                        GroupContentView(group: group, range: start ..< end, columns: columns)
++                                            .padding(.bottom, end == group.items.count ? 14 : 0)
++                                    }
++                                } else {
++                                    GroupContentView(group: group)
++                                        .padding(.bottom, 14)
++                                }
++                            } header: {
++                                GroupHeaderView(group: group, scrollProxy: proxy)
++                                    .id(group.tag)
++                            }
++                        }
++                    }
++                    .padding(16)
++                }
++                .coordinateSpace(name: Space.list)
++                .background(Color(uiColor: .systemGroupedBackground))
++                .safeAreaInset(edge: .bottom, spacing: 0) {
++                    if bottomInset > 0 {
++                        Color.clear.frame(height: bottomInset)
++                    }
++                }
++            }
++        }
++    #endif
+ }
+diff --git a/ApplicationLibrary/Views/Groups/GroupView.swift b/ApplicationLibrary/Views/Groups/GroupView.swift
+--- a/ApplicationLibrary/Views/Groups/GroupView.swift
++++ b/ApplicationLibrary/Views/Groups/GroupView.swift
+@@ -129,15 +129,20 @@
+ 
+     @State private var contentWidth: CGFloat = 0
+ 
+-    public init(group: OutboundGroup) {
++    private let range: Range<Int>
++    private let columns: Int?
++
++    public init(group: OutboundGroup, range: Range<Int>? = nil, columns: Int? = nil) {
+         self.group = group
++        self.range = range ?? group.items.indices
++        self.columns = columns
+     }
+ 
+     public var body: some View {
+         VStack(alignment: .leading, spacing: 0) {
+             if group.isExpand {
+                 LazyVGrid(columns: itemColumns, spacing: GroupsLayout.itemSpacing) {
+-                    ForEach(group.items, id: \.tag) { item in
++                    ForEach(group.items[range], id: \.tag) { item in
+                         GroupItemView(
+                             groupTag: group.tag,
+                             selectable: group.selectable,
+@@ -166,28 +171,32 @@
+             }
+         }
+         .background {
+-            GeometryReader { geometry in
+-                Color.clear
+-                    .onAppear {
+-                        contentWidth = geometry.size.width
+-                    }
+-                    .onChangeCompat(of: geometry.size.width) { newValue in
+-                        contentWidth = newValue
+-                    }
++            if columns == nil {
++                GeometryReader { geometry in
++                    Color.clear
++                        .onAppear { contentWidth = geometry.size.width }
++                        .onChangeCompat(of: geometry.size.width) { contentWidth = $0 }
++                }
+             }
+         }
+         #if os(iOS)
+-        .padding(EdgeInsets(top: 2, leading: 16, bottom: 14, trailing: 16))
++        .padding(EdgeInsets(
++            top: range.lowerBound == 0 ? 2 : GroupsLayout.itemSpacing,
++            leading: 16, bottom: range.upperBound == group.items.count ? 14 : 0, trailing: 16
++        ))
+         #endif
+         .frame(maxWidth: .infinity, alignment: .leading)
+         #if os(iOS)
+             .background(Color(uiColor: .secondarySystemGroupedBackground))
+-            .clipShape(GroupCardShape(corners: [.bottomLeft, .bottomRight]))
++            .clipShape(GroupCardShape(corners: range.upperBound == group.items.count ? [.bottomLeft, .bottomRight] : []))
+         #endif
+     }
+ 
+     private var itemColumns: [GridItem] {
+         #if os(iOS)
++            if let columns {
++                return Array(repeating: GridItem(.flexible(), spacing: GroupsLayout.itemSpacing), count: columns)
++            }
+             if contentWidth < GroupsLayout.itemMinWidth * 2 + GroupsLayout.itemSpacing {
+                 return Array(repeating: GridItem(.flexible(), spacing: GroupsLayout.itemSpacing), count: 2)
+             }
+diff --git a/ApplicationLibrary/Views/Tools/OutboundPickerView.swift b/ApplicationLibrary/Views/Tools/OutboundPickerView.swift
+--- a/ApplicationLibrary/Views/Tools/OutboundPickerView.swift
++++ b/ApplicationLibrary/Views/Tools/OutboundPickerView.swift
+@@ -91,7 +91,7 @@
+     @Environment(\.dismiss) private var dismiss
+ 
+     private var outbounds: [OutboundGroupItem] {
+-        (commandClient.outbounds ?? []).map { OutboundGroupItem($0) }
++        OutboundGroupItem.decode(commandClient.outbounds ?? [])
+     }
+ 
+     private var filteredOutbounds: [OutboundGroupItem] {

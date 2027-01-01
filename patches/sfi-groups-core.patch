@@ -1,0 +1,124 @@
+diff --git a/common/urltest/urltest.go b/common/urltest/urltest.go
+--- a/common/urltest/urltest.go
++++ b/common/urltest/urltest.go
+@@ -25,6 +25,7 @@
+ type HistoryStorage struct {
+ 	access       sync.RWMutex
+ 	delayHistory map[string]*adapter.URLTestHistory
++	preview      map[string]*adapter.URLTestHistory
+ 	updateHooks  []*observable.Subscriber[struct{}]
+ }
+ 
+@@ -46,6 +47,33 @@
+ 	s.notifyUpdated()
+ }
+ 
++// Preview a completed probe to UI subscribers without publishing a partial
++// batch to selectors. The command server coalesces UI events every 250 ms.
++func (s *HistoryStorage) PreviewURLTestHistory(tag string, history *adapter.URLTestHistory) {
++	s.access.Lock()
++	defer s.access.Unlock()
++	if len(s.updateHooks) == 0 {
++		return
++	}
++	if s.preview == nil {
++		s.preview = make(map[string]*adapter.URLTestHistory)
++	}
++	s.preview[tag] = history
++	s.notifyUpdated()
++}
++
++func (s *HistoryStorage) DisplayURLTestHistory(tag string) *adapter.URLTestHistory {
++	if s == nil {
++		return nil
++	}
++	s.access.RLock()
++	defer s.access.RUnlock()
++	if pending := s.preview[tag]; pending != nil {
++		return pending
++	}
++	return s.delayHistory[tag]
++}
++
+ func (s *HistoryStorage) LoadURLTestHistory(tag string) *adapter.URLTestHistory {
+ 	if s == nil {
+ 		return nil
+@@ -57,6 +85,7 @@
+ 
+ func (s *HistoryStorage) DeleteURLTestHistory(tag string) {
+ 	s.access.Lock()
++	delete(s.preview, tag)
+ 	delete(s.delayHistory, tag)
+ 	s.notifyUpdated()
+ 	s.access.Unlock()
+@@ -64,6 +93,7 @@
+ 
+ func (s *HistoryStorage) StoreURLTestHistory(tag string, history *adapter.URLTestHistory) {
+ 	s.access.Lock()
++	delete(s.preview, tag)
+ 	s.delayHistory[tag] = history
+ 	s.notifyUpdated()
+ 	s.access.Unlock()
+@@ -74,6 +104,13 @@
+ 	defer s.access.Unlock()
+ 	for _, tag := range deleted {
+ 		delete(s.delayHistory, tag)
++	}
++	// Concurrent tests can include the same outbound. Retire only this
++	// batch's preview, not a later probe's result.
++	for tag, history := range stored {
++		if s.preview[tag] == history {
++			delete(s.preview, tag)
++		}
+ 	}
+ 	maps.Copy(s.delayHistory, stored)
+ }
+@@ -87,6 +124,7 @@
+ func (s *HistoryStorage) Close() error {
+ 	s.access.Lock()
+ 	defer s.access.Unlock()
++	s.preview = nil
+ 	s.updateHooks = nil
+ 	return nil
+ }
+diff --git a/daemon/started_service.go b/daemon/started_service.go
+--- a/daemon/started_service.go
++++ b/daemon/started_service.go
+@@ -689,7 +689,7 @@
+ 			var item GroupItem
+ 			item.Tag = itemTag
+ 			item.Type = itemOutbound.Type()
+-			if history := historyStorage.LoadURLTestHistory(group.RealTag(itemOutbound, N.NetworkTCP)); history != nil {
++			if history := historyStorage.DisplayURLTestHistory(group.RealTag(itemOutbound, N.NetworkTCP)); history != nil {
+ 				item.UrlTestTime = history.Time.Unix()
+ 				item.UrlTestDelay = int32(history.Delay)
+ 			}
+@@ -1244,7 +1244,7 @@
+ 					Tag:  ob.Tag(),
+ 					Type: ob.Type(),
+ 				}
+-				if history := historyStorage.LoadURLTestHistory(group.RealTag(ob, N.NetworkTCP)); history != nil {
++				if history := historyStorage.DisplayURLTestHistory(group.RealTag(ob, N.NetworkTCP)); history != nil {
+ 					item.UrlTestTime = history.Time.Unix()
+ 					item.UrlTestDelay = int32(history.Delay)
+ 				}
+diff --git a/protocol/group/urltest.go b/protocol/group/urltest.go
+--- a/protocol/group/urltest.go
++++ b/protocol/group/urltest.go
+@@ -512,13 +512,12 @@
+ 					b.access.Unlock()
+ 				} else {
+ 					b.logger.Debug("outbound ", tag, " available: ", testResult.delay, "ms")
++					sample := &adapter.URLTestHistory{Time: time.Now(), Delay: testResult.delay}
+ 					b.access.Lock()
+-					b.stored[tag] = &adapter.URLTestHistory{
+-						Time:  time.Now(),
+-						Delay: testResult.delay,
+-					}
++					b.stored[tag] = sample
+ 					b.result[tag] = testResult.delay
+ 					b.access.Unlock()
++					b.history.PreviewURLTestHistory(tag, sample)
+ 				}
+ 				return nil, nil
+ 			})

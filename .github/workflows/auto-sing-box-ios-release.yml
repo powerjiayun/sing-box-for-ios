@@ -240,6 +240,8 @@ jobs:
 
           log="${RUNNER_TEMP}/xcodebuild-SFI.log"
           if ! bash scripts/build_ios.sh "$SING_VERSION" 2>&1 | tee "$log"; then
+            stage="$(sed -n 's/^SFI stage: //p' "$log" | tail -n 1 | tr -cd 'a-zA-Z0-9 -')"
+            echo "::error title=iOS build failed::${stage:-Build setup} failed. See the job summary for details."
             {
               echo "### iOS build failed"
               echo '```text'

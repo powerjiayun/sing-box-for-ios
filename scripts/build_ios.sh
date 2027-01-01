@@ -20,6 +20,7 @@ derived="${SFI_DERIVED_DATA:-$work/DerivedData}"
 bundle_id="${SELF_SIGN_BUNDLE_ID:-io.nekohasekai.sfamt}"
 app_group="${SELF_SIGN_APP_GROUP:-group.shawdoor.top}"
 
+echo 'SFI stage: Checkout sing-box and match Apple client'
 git clone --depth 1 --branch "v$version" https://github.com/SagerNet/sing-box.git "$core"
 cd "$core"
 git submodule update --init --depth 1 clients/apple
@@ -55,8 +56,18 @@ fi
 echo "sing-box $version ($backend) $(git rev-parse HEAD)"
 echo "Apple client $(git -C "$apple" log -1 --format='%H %s')"
 cd "$apple"
+echo 'SFI stage: Prepare Apple client and patches'
 git submodule update --init --recursive --depth 1
 test -s Frameworks/Runestone/Package.swift
+
+# Beta 8 waits for all URL tests to finish before showing any latency.
+# Keep both the presentation and core patches tied to the tested sources.
+if [[ "$version" == 1.15.0-beta.8 ]]; then
+  git -C "$core" apply --check "$repo/patches/sfi-groups-core.patch"
+  git -C "$apple" apply --check "$repo/patches/sfi-groups-apple.patch"
+  git -C "$core" apply "$repo/patches/sfi-groups-core.patch"
+  git -C "$apple" apply "$repo/patches/sfi-groups-apple.patch"
+fi
 
 patch="$repo/patches/sfi-import-fix.patch"
 if git apply --check --whitespace=nowarn "$patch"; then
@@ -78,6 +89,7 @@ python3 "$repo/scripts/prepare_xcode_build.py" --source "$apple"
 
 cd "$core"
 export PATH="$PATH:$(go env GOPATH)/bin"
+echo 'SFI stage: Compile Libbox'
 go version
 if [[ "$backend" == gomobile ]]; then
   make lib_install
@@ -94,7 +106,9 @@ xcodebuild -version
 args=(-project sing-box.xcodeproj -scheme SFI -destination 'generic/platform=iOS'
       -configuration Release -derivedDataPath "$derived" -clonedSourcePackagesDirPath "$spm"
       -skipPackagePluginValidation -skipMacroValidation)
+echo 'SFI stage: Resolve Swift packages'
 xcodebuild -resolvePackageDependencies "${args[@]}" -disablePackageRepositoryCache -skipPackageUpdates
+echo 'SFI stage: Compile SFI for iPhone'
 xcodebuild "${args[@]}" -sdk iphoneos -disableAutomaticPackageResolution build \
   STRIP_INSTALLED_PRODUCT=NO ARCHS=arm64 ONLY_ACTIVE_ARCH=YES \
   CODE_SIGNING_ALLOWED=NO CODE_SIGNING_REQUIRED=NO CODE_SIGN_IDENTITY="" \
@@ -102,6 +116,7 @@ xcodebuild "${args[@]}" -sdk iphoneos -disableAutomaticPackageResolution build \
   SWIFT_SERIALIZE_DEBUGGING_OPTIONS=NO MARKETING_VERSION="$marketing_version" \
   CURRENT_PROJECT_VERSION="$build_number"
 
+echo 'SFI stage: Check main and VPN bundle versions'
 app="$derived/Build/Products/Release-iphoneos/sing-box.app"
 for bundle in "$app" "$app/PlugIns/Extension.appex"; do
   if [[ "$(plutil -extract CFBundleShortVersionString raw -o - "$bundle/Info.plist")" != "$marketing_version" ||
@@ -111,8 +126,11 @@ for bundle in "$app" "$app/PlugIns/Extension.appex"; do
   fi
 done
 ipa="$repo/dist/sing-box-$version-self-sign.ipa"
+echo 'SFI stage: Package and sign IPA'
 python3 "$repo/scripts/package_self_sign_ipa.py" package --app "$app" --output "$ipa" \
   --bundle-id "$bundle_id" --app-group "$app_group" --adhoc-sign
+echo 'SFI stage: Verify IPA signature and entitlements'
 python3 "$repo/scripts/package_self_sign_ipa.py" verify --ipa "$ipa" \
   --bundle-id "$bundle_id" --app-group "$app_group" --allow-adhoc-sign
+echo 'SFI stage: Verify SHA-256 checksum'
 (cd "$repo/dist" && shasum -a 256 "${ipa##*/}" > SHA256SUMS && shasum -c SHA256SUMS)
