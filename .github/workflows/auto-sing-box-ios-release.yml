@@ -201,6 +201,8 @@ jobs:
           fi
           python3 "${GITHUB_WORKSPACE}/scripts/patch_trollstore_compatibility.py" \
             --source "${HOME}/sing-box/clients/apple"
+          python3 "${GITHUB_WORKSPACE}/scripts/prepare_xcode_build.py" \
+            --source "${HOME}/sing-box/clients/apple"
 
           export PATH="${PATH}:$(go env GOPATH)/bin"
           cd "${HOME}/sing-box"
@@ -217,6 +219,29 @@ jobs:
           cd clients/apple
 
           build_log="${RUNNER_TEMP}/xcodebuild-SFI.log"
+          spm_path="${RUNNER_TEMP}/sing-box-swiftpm"
+          rm -rf "${spm_path}"
+          mkdir -p "${spm_path}"
+          : > "${build_log}"
+          if ! xcodebuild \
+            -resolvePackageDependencies \
+            -project "${XCODEPROJ_NAME}.xcodeproj" \
+            -scheme "${SCHEME_NAME}" \
+            -clonedSourcePackagesDirPath "${spm_path}" \
+            -disablePackageRepositoryCache \
+            -skipPackageUpdates \
+            -skipPackagePluginValidation \
+            -skipMacroValidation \
+            2>&1 | tee -a "${build_log}"; then
+            {
+              echo "### Swift Package resolution failed"
+              echo
+              echo '```text'
+              tail -n 200 "${build_log}"
+              echo '```'
+            } >> "${GITHUB_STEP_SUMMARY}"
+            exit 1
+          fi
           if ! xcodebuild \
             -project "${XCODEPROJ_NAME}.xcodeproj" \
             -scheme "${SCHEME_NAME}" \
@@ -224,6 +249,8 @@ jobs:
             -configuration Release \
             -sdk iphoneos \
             -derivedDataPath DerivedData \
+            -clonedSourcePackagesDirPath "${spm_path}" \
+            -disableAutomaticPackageResolution \
             -skipPackagePluginValidation \
             -skipMacroValidation \
             build \
@@ -236,7 +263,7 @@ jobs:
             PROVISIONING_PROFILE_SPECIFIER="" \
             COMPILER_INDEX_STORE_ENABLE=NO \
             SWIFT_SERIALIZE_DEBUGGING_OPTIONS=NO \
-            2>&1 | tee "${build_log}"; then
+            2>&1 | tee -a "${build_log}"; then
             {
               echo "### xcodebuild failed"
               echo
