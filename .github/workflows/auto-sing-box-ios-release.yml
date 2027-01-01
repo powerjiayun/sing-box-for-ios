@@ -180,15 +180,21 @@ jobs:
           export XCODEPROJ_NAME=sing-box
           export APPLICATION_NAME=sing-box
           export SCHEME_NAME=SFI
-          cd "${HOME}/sing-box"
+          cd "${HOME}/sing-box/clients/apple"
 
-          git apply --check --whitespace=nowarn \
-            "${GITHUB_WORKSPACE}/patches/sfi-import-fix.patch"
-          git apply --whitespace=nowarn \
-            "${GITHUB_WORKSPACE}/patches/sfi-import-fix.patch"
+          if git apply --check --whitespace=nowarn \
+            "${GITHUB_WORKSPACE}/patches/sfi-import-fix.patch"; then
+            git apply --whitespace=nowarn \
+              "${GITHUB_WORKSPACE}/patches/sfi-import-fix.patch"
+          else
+            echo "Static ImportFix did not match this upstream revision. Applying the version-aware patcher."
+            python3 "${GITHUB_WORKSPACE}/scripts/patch_import_fix.py" \
+              --source "${HOME}/sing-box/clients/apple"
+          fi
           python3 "${GITHUB_WORKSPACE}/scripts/patch_trollstore_compatibility.py" \
-            --source "${HOME}/sing-box"
+            --source "${HOME}/sing-box/clients/apple"
 
+          cd "${HOME}/sing-box"
           make lib_install
           export PATH="${PATH}:$(go env GOPATH)/bin"
           go run ./cmd/internal/build_libbox -target apple -platform ios
