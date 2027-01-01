@@ -215,6 +215,9 @@ def patch_swift_perception(source: Path) -> bool:
         ).replace(
             'package: "xctest-dynamic-overlay"',
             'package: "swift-issue-reporting"',
+        ).replace(
+            'swift-issue-reporting", from: "1.13.0"',
+            'swift-issue-reporting", from: "2.1.0"',
         )
         compatibility_package.write_text(manifest_text, encoding="utf-8")
     return True
