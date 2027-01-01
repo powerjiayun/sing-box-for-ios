@@ -294,7 +294,7 @@ def patch_new_profile_menu(root: Path) -> None:
                     let content = try LibboxProfileContent.from(data)
                     alert = AlertState(
                         title: String(localized: "Import Profile"),
-                        message: String(localized: "Are you sure to import profile \(content.name)?"),
+                        message: String(localized: "Are you sure to import profile \\(content.name)?"),
                         primaryButton: .default(String(localized: "Import")) {
                             Task {
                                 do {
@@ -339,7 +339,7 @@ def patch_main_view(root: Path) -> None:
                     })
                     .environmentModel(environments)
                 }
-                .environment(\.tabBottomInset, 0)
+                .environment(\\.tabBottomInset, 0)
             }
 '''
         if sheet not in text:

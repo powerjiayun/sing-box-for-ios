@@ -180,6 +180,14 @@ jobs:
           export XCODEPROJ_NAME=sing-box
           export APPLICATION_NAME=sing-box
           export SCHEME_NAME=SFI
+          cd "${HOME}/sing-box"
+
+          if [ ! -f cmd/internal/build_libbox/main.go ]; then
+            echo "This sing-box release uses sing-ffi. Updating the Apple client to its matching main project."
+            git -C clients/apple fetch --depth 1 origin main
+            git -C clients/apple checkout --detach FETCH_HEAD
+          fi
+
           cd "${HOME}/sing-box/clients/apple"
 
           if git apply --check --whitespace=nowarn \
@@ -194,11 +202,18 @@ jobs:
           python3 "${GITHUB_WORKSPACE}/scripts/patch_trollstore_compatibility.py" \
             --source "${HOME}/sing-box/clients/apple"
 
-          cd "${HOME}/sing-box"
-          make lib_install
           export PATH="${PATH}:$(go env GOPATH)/bin"
-          go run ./cmd/internal/build_libbox -target apple -platform ios
-          mv Libbox.xcframework clients/apple
+          cd "${HOME}/sing-box"
+          if [ -f cmd/internal/build_libbox/main.go ]; then
+            make lib_install
+            go run ./cmd/internal/build_libbox -target apple -platform ios
+            mv Libbox.xcframework clients/apple
+          else
+            GOTOOLCHAIN=local make lib_apple TARGET=ios/arm64 VERSION="${SING_VERSION}" \
+              OUT="${HOME}/sing-box/clients/apple/Frameworks"
+            test -f clients/apple/Frameworks/Libbox/Package.swift
+            test -d clients/apple/Frameworks/Libbox/CLibbox.xcframework
+          fi
           cd clients/apple
 
           build_log="${RUNNER_TEMP}/xcodebuild-SFI.log"
