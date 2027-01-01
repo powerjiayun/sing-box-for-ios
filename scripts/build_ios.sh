@@ -85,7 +85,7 @@ fi
 if [[ ! -f Frameworks/SwiftPerception/Package.swift ]]; then
   git clone --depth 1 --branch 2.0.12 https://github.com/pointfreeco/swift-perception.git Frameworks/SwiftPerception
 fi
-python3 "$repo/scripts/prepare_xcode_build.py" --source "$apple"
+python3 "$repo/scripts/prepare_xcode_build.py" --source "$apple" --ios-sdk "$(xcrun --sdk iphoneos --show-sdk-version)"
 
 cd "$core"
 export PATH="$PATH:$(go env GOPATH)/bin"

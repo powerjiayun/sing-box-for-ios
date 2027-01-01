@@ -223,13 +223,35 @@ def patch_swift_perception(source: Path) -> bool:
     return True
 
 
+def patch_service_intents(source: Path, ios_sdk: str) -> int:
+    # @available guards runtime use, but Xcode 26 cannot resolve the iOS 27
+    # AppIntents type. Leave all other AppIntent properties and actions intact.
+    path = source / "IntentsExtension/ServiceIntents.swift"
+    if int(ios_sdk.split(".")[0]) >= 27 or not path.is_file():
+        return 0
+    text = path.read_text(encoding="utf-8")
+    patched, count = re.subn(
+        r"(?m)^[ \t]*#if os\(iOS\)\n"
+        r"[ \t]*@available\(iOS 27\.0, \*\)\n"
+        r"[ \t]*static var allowedExecutionTargets: IntentExecutionTargets \{ \.main \}\n"
+        r"[ \t]*#endif\n",
+        "",
+        text,
+    )
+    if count:
+        path.write_text(patched, encoding="utf-8")
+    return count
+
+
 def main() -> None:
     parser = argparse.ArgumentParser()
     parser.add_argument("--source", type=Path, required=True)
+    parser.add_argument("--ios-sdk", required=True)
     args = parser.parse_args()
     source = args.source
     project = source / "sing-box.xcodeproj/project.pbxproj"
     resolved = source / "sing-box.xcodeproj/project.xcworkspace/xcshareddata/swiftpm/Package.resolved"
+    skipped_intents = patch_service_intents(source, args.ios_sdk)
     project_count = patch_project(project)
     pin_count = patch_resolved(resolved)
     legacy_patched = patch_legacy_binary_codable(source)
@@ -240,7 +262,8 @@ def main() -> None:
         "prepared iOS project: removed "
         f"{project_count} PBX objects, {pin_count} package pins, "
         f"legacy package localized={legacy_patched}, "
-        f"perception package localized={perception_patched}"
+        f"perception package localized={perception_patched}, "
+        f"iOS SDK {args.ios_sdk}: skipped {skipped_intents} iOS 27 intent declarations"
     )
 
 
