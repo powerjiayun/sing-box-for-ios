@@ -54,7 +54,13 @@ jobs:
 
           set -euo pipefail
 
-          upstream_json="$(curl -fsSL \
+          github_curl() {
+            curl --location --silent --show-error \
+              --retry 6 --retry-delay 5 --retry-max-time 120 --retry-connrefused \
+              "$@"
+          }
+
+          upstream_json="$(github_curl --fail \
             -H "Accept: application/vnd.github+json" \
             -H "Authorization: Bearer ${GITHUB_TOKEN}" \
             -H "X-GitHub-Api-Version: 2022-11-28" \
@@ -78,7 +84,7 @@ jobs:
               return 1
             fi
 
-            release_status="$(curl -sS -o /dev/null -w "%{http_code}" \
+            release_status="$(github_curl -o /dev/null -w "%{http_code}" \
               -H "Accept: application/vnd.github+json" \
               -H "Authorization: Bearer ${GITHUB_TOKEN}" \
               -H "X-GitHub-Api-Version: 2022-11-28" \
@@ -246,7 +252,7 @@ jobs:
           rm -rf "${work_dir}"
           mkdir -p "${work_dir}/deb" "${work_dir}/root" "${work_dir}/Payload" "${GITHUB_WORKSPACE}/dist"
 
-          curl -fL \
+          curl --fail --location --retry 6 --retry-delay 5 --retry-max-time 120 --retry-connrefused \
             "https://github.com/SagerNet/sing-box/releases/download/${TAG_NAME}/SFI-${SING_VERSION}-iphoneos-arm64.deb" \
             -o "${work_dir}/SFI.deb"
 
