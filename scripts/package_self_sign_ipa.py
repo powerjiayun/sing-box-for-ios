@@ -124,6 +124,34 @@ def remove_stale_signatures(root: Path) -> None:
         if path.is_file() or path.is_symlink():
             path.unlink()
 
+    # The signature directory is only the resource seal.  Apple also stores a
+    # CodeDirectory and the original entitlements inside every Mach-O file.
+    # Leaving those blobs behind makes an IPA look unsigned while LCSign can
+    # still inherit an invalid or mismatched entitlement set.  In particular,
+    # an ignored application-groups entitlement makes
+    # containerURL(forSecurityApplicationGroupIdentifier:) return nil and the
+    # app crashes when it first touches its shared directory.
+    for path in root.rglob("*"):
+        if not path.is_file() or path.is_symlink():
+            continue
+        try:
+            file_type = subprocess.run(
+                ["file", "-b", str(path)],
+                check=False,
+                capture_output=True,
+                text=True,
+            ).stdout
+        except OSError:
+            continue
+        if "Mach-O" not in file_type:
+            continue
+        subprocess.run(
+            ["codesign", "--remove-signature", str(path)],
+            check=False,
+            stdout=subprocess.DEVNULL,
+            stderr=subprocess.DEVNULL,
+        )
+
 
 def extension_point(path: Path) -> str | None:
     try:
@@ -132,6 +160,28 @@ def extension_point(path: Path) -> str | None:
         raise
     except Exception:
         return None
+
+
+def verify_no_embedded_signatures(root: Path) -> None:
+    for path in root.rglob("*"):
+        if not path.is_file() or path.is_symlink():
+            continue
+        file_type = subprocess.run(
+            ["file", "-b", str(path)],
+            check=False,
+            capture_output=True,
+            text=True,
+        ).stdout
+        if "Mach-O" not in file_type:
+            continue
+        result = subprocess.run(
+            ["codesign", "-d", str(path)],
+            check=False,
+            capture_output=True,
+            text=True,
+        )
+        if "CodeDirectory" in result.stdout or "CodeDirectory" in result.stderr:
+            die(f"unsigned output still contains an embedded signature: {path}")
 
 
 def keep_vpn_extension(app: Path) -> Path:
@@ -214,6 +264,7 @@ def verify(ipa: Path, bundle_id: str, app_group: str) -> None:
             root = Path(temporary)
             archive.extractall(root)
             app = root / "Payload" / app_name
+            verify_no_embedded_signatures(app)
             info = load_plist(app / "Info.plist")
             if info.get("CFBundleIdentifier") != bundle_id:
                 die("main bundle ID does not match requested bundle ID")

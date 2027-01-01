@@ -13,6 +13,14 @@ on:
         required: false
         default: 'group.shawdoor.top'
         type: string
+      channel:
+        description: 'Release channel to build. Scheduled runs use stable.'
+        required: false
+        default: 'stable'
+        type: choice
+        options:
+          - stable
+          - beta
   schedule:
     - cron: '7 * * * *'
 
@@ -31,6 +39,8 @@ env:
 jobs:
   check:
     runs-on: ubuntu-latest
+    env:
+      REQUESTED_CHANNEL: ${{ inputs.channel || 'stable' }}
     outputs:
       matrix: ${{ steps.check_release.outputs.matrix }}
       any_should_build: ${{ steps.check_release.outputs.any_should_build }}
@@ -97,11 +107,18 @@ jobs:
 
           stable_entry="$(check_release stable "${stable_release}")"
           beta_entry="$(check_release beta "${beta_release}")"
-          matrix_json="$(jq -cn --argjson stable "${stable_entry}" --argjson beta "${beta_entry}" '{include: [$stable, $beta]}')"
+          all_entries="$(jq -cn --argjson stable "${stable_entry}" --argjson beta "${beta_entry}" '{include: [$stable, $beta]}')"
+          selected_entry="$(jq -c --arg channel "${REQUESTED_CHANNEL}" '.include[] | select(.channel == $channel)' <<< "${all_entries}")"
+          if [ -z "${selected_entry}" ]; then
+            echo "No release candidate found for channel ${REQUESTED_CHANNEL}." >&2
+            exit 1
+          fi
+          matrix_json="$(jq -cn --argjson selected "${selected_entry}" '{include: [$selected]}')"
           any_should_build="$(jq -r '[.include[].should_build] | any' <<< "${matrix_json}")"
 
           {
             echo "### Release candidates"
+            echo "- selected channel: ${REQUESTED_CHANNEL}"
             jq -r '.include[] | "- \(.channel): \(.tag_name), build=\(.should_build)"' <<< "${matrix_json}"
           } >> "${GITHUB_STEP_SUMMARY}"
 

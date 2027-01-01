@@ -22,7 +22,7 @@
 
 ## Actions 参数
 
-定时构建使用上述默认值。手动运行 `Auto build latest sing-box iOS release` 时可以覆盖 `bundle_id` 和 `app_group`。两个参数必须与签名工具最终使用的 Bundle ID 和 App Group 完全一致，否则应用可能在启动时因共享目录不匹配而闪退。
+定时构建使用上述默认值，并且每次只构建一个正式版 IPA。手动运行 `Auto build latest sing-box iOS release` 时可以覆盖 `bundle_id`、`app_group`，也可以把 `channel` 选为 `beta` 构建最新 Beta。参数必须与签名工具最终使用的 Bundle ID 和 App Group 完全一致，否则应用可能在启动时因共享目录不匹配而闪退。
 
 ## 本地验证
 
