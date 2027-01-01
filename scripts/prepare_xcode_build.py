@@ -15,9 +15,12 @@ from pathlib import Path
 
 REMOVE_PIN_IDENTITIES = {
     "rearrange",
+    "swift-collections",
+    "swiftlintplugin",
     "swifttreesitter",
     "textformation",
     "textstory",
+    "xctest-dynamic-overlay",
 }
 
 
