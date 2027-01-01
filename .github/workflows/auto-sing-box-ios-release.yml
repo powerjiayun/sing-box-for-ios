@@ -160,7 +160,24 @@ jobs:
         if: ${{ matrix.should_build }}
         run: |
           set -euo pipefail
-          sudo xcode-select -s /Applications/Xcode.app
+          # Xcode 26.6 can crash while registering this project's Swift
+          # package graph. Prefer an installed earlier Xcode and fall back to
+          # the image default when no compatible version is available.
+          selected_xcode=""
+          for candidate in \
+            /Applications/Xcode_26.5.app \
+            /Applications/Xcode_16.4.app \
+            /Applications/Xcode_16.3.app \
+            /Applications/Xcode_16.2.app \
+            /Applications/Xcode.app; do
+            if [ -d "${candidate}" ]; then
+              selected_xcode="${candidate}"
+              break
+            fi
+          done
+          test -n "${selected_xcode}"
+          sudo xcode-select -s "${selected_xcode}"
+          echo "Selected Xcode: ${selected_xcode}" >> "${GITHUB_STEP_SUMMARY}"
           xcodebuild -version >> "${GITHUB_STEP_SUMMARY}"
 
       - name: Build self-sign IPA
