@@ -24,6 +24,10 @@
 
 工作流每 15 分钟检查一次最新 Beta 版本，计划在每小时的第 7、22、37、52 分钟运行。仓库中已有对应版本的 Release 时跳过构建，否则生成一个自签 IPA。手动运行 `Auto build latest sing-box iOS release` 时可以覆盖 `bundle_id`、`app_group`，也可以把 `channel` 选为 `stable` 构建最新正式版。参数必须与签名工具最终使用的 Bundle ID 和 App Group 完全一致，否则应用可能在启动时因共享目录不匹配而闪退。
 
+默认使用 `macos-latest`。若上一次运行的 macOS 任务因未分配机器而取消，下一次自动选择 `macos-26-intel`。已开始执行的编译失败不会触发切换。手动运行时也可以通过 `runner` 指定构建机。两种机器都只构建 iPhone arm64 包。
+
+需要立即验证构建改动时，可在推送到 `main` 的最后一条提交信息中加上 `[build ios]`。只有改动涉及本工作流、`scripts/` 或 `patches/` 时才会触发这个检查，仍然跳过已有 Release 的版本。
+
 ## 本地构建和验证
 
 在安装了 Xcode、Git、Python 3 和 Go 1.26.11 的 Mac 上，从仓库根目录运行与 Actions 相同的脚本。版本号不带 `v` 前缀。

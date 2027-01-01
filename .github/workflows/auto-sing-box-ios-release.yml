@@ -21,6 +21,20 @@ on:
         options:
           - stable
           - beta
+      runner:
+        description: 'macOS host for the iPhone arm64 build'
+        type: choice
+        default: auto
+        options:
+          - auto
+          - macos-latest
+          - macos-26-intel
+  push:
+    branches: [main]
+    paths:
+      - .github/workflows/auto-sing-box-ios-release.yml
+      - scripts/**
+      - patches/**
   schedule:
     - cron: '7,22,37,52 * * * *'
 
@@ -38,11 +52,13 @@ env:
 
 jobs:
   check:
+    if: github.event_name != 'push' || contains(github.event.head_commit.message, '[build ios]')
     runs-on: ubuntu-latest
     env:
       REQUESTED_CHANNEL: ${{ inputs.channel || 'beta' }}
     outputs:
       matrix: ${{ steps.check_release.outputs.matrix }}
+      runner: ${{ steps.select_runner.outputs.runner }}
       any_should_build: ${{ steps.check_release.outputs.any_should_build }}
     steps:
       - name: Check latest upstream release
@@ -131,12 +147,48 @@ jobs:
           echo "matrix=${matrix_json}" >> "${GITHUB_OUTPUT}"
           echo "any_should_build=${any_should_build}" >> "${GITHUB_OUTPUT}"
 
+      - name: Select macOS runner
+        id: select_runner
+        if: steps.check_release.outputs.any_should_build == 'true'
+        env:
+          REQUESTED_RUNNER: ${{ inputs.runner || 'auto' }}
+          GITHUB_TOKEN: ${{ secrets.GITHUB_TOKEN }}
+        run: |
+          set -euo pipefail
+          runner="$REQUESTED_RUNNER"
+          if [[ "$runner" == auto ]]; then
+            runner=macos-latest
+            # A job with no runner cannot run its own fallback. Check the
+            # previous completed run on Linux before scheduling this build.
+            actions_api() {
+              curl -fsSL --max-time 15 --retry 1 \
+                -H "Authorization: Bearer $GITHUB_TOKEN" \
+                "$GITHUB_API_URL/repos/$GITHUB_REPOSITORY/actions/$1"
+            }
+            previous="$(actions_api 'workflows/auto-sing-box-ios-release.yml/runs?status=completed&branch=main&per_page=1' |
+              jq -r '.workflow_runs[0].id // empty')" || previous=""
+            if [[ "$previous" =~ ^[0-9]+$ ]] && actions_api "runs/$previous/jobs" | jq -e '
+              any(.jobs[];
+                (.labels | index("macos-latest")) != null and
+                .conclusion == "cancelled" and (.runner_id // 0) == 0 and
+                (.steps | length) == 0
+              )' >/dev/null; then
+              runner=macos-26-intel
+              echo "Run $previous received no macos-latest runner. Trying Intel for this build." >> "$GITHUB_STEP_SUMMARY"
+            fi
+          fi
+          case "$runner" in
+            macos-latest|macos-26-intel) ;;
+            *) echo "Unsupported runner" >&2; exit 1 ;;
+          esac
+          echo "runner=$runner" >> "$GITHUB_OUTPUT"
+          echo "Build host: $runner. Target: iOS arm64." >> "$GITHUB_STEP_SUMMARY"
 
   build:
     needs: check
     if: ${{ needs.check.outputs.any_should_build == 'true' }}
     name: Build ${{ matrix.channel }} ${{ matrix.version }}
-    runs-on: macos-latest
+    runs-on: ${{ needs.check.outputs.runner }}
     strategy:
       fail-fast: false
       max-parallel: 2
