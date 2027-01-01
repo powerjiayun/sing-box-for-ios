@@ -55,7 +55,11 @@ def patch_resolved(path: Path) -> int:
     removed = 0
     for pin in pins:
         identity = str(pin.get("identity", "")).lower() if isinstance(pin, dict) else ""
-        if identity.startswith("codeedit") or identity in REMOVE_PIN_IDENTITIES:
+        if (
+            identity.startswith("codeedit")
+            or identity == "legacybinarycodable"
+            or identity in REMOVE_PIN_IDENTITIES
+        ):
             removed += 1
         else:
             kept.append(pin)
@@ -63,6 +67,76 @@ def patch_resolved(path: Path) -> int:
         document["pins"] = kept
         path.write_text(json.dumps(document, indent=2, ensure_ascii=False) + "\n", encoding="utf-8")
     return removed
+
+
+def patch_legacy_binary_codable(source: Path) -> bool:
+    """Make the legacy BinaryCodable package a local package with a unique name.
+
+    The Apple client also uses the newer BinaryCodable package. Both upstream
+    manifests are named ``BinaryCodable`` even though they are different
+    packages. Xcode 26.6 can crash while registering that graph. Keeping the
+    legacy implementation as a local package and giving its manifest a unique
+    package name preserves the ``LegacyBinaryCodable`` product while removing
+    the duplicate package-name collision.
+    """
+    project = source / "sing-box.xcodeproj/project.pbxproj"
+    package = source / "Frameworks/LegacyBinaryCodable/Package.swift"
+    if not project.is_file():
+        return False
+
+    project_text = project.read_text(encoding="utf-8")
+    marker = 'XCRemoteSwiftPackageReference "LegacyBinaryCodable"'
+    if marker not in project_text:
+        return False
+    if not package.is_file():
+        raise SystemExit(f"LegacyBinaryCodable package is missing at {package}")
+
+    lines = project_text.splitlines(keepends=True)
+    start = next(
+        (
+            index
+            for index, line in enumerate(lines)
+            if 'XCRemoteSwiftPackageReference "LegacyBinaryCodable"' in line
+            and re.match(r"^\s*[0-9A-F]{24} /\*", line)
+            and " = {" in line
+        ),
+        None,
+    )
+    if start is None:
+        raise SystemExit("LegacyBinaryCodable package reference has an unexpected format")
+
+    end = start + 1
+    while end < len(lines) and not re.match(r"^\s*[0-9A-F]{24} /\*|^/\* End", lines[end]):
+        end += 1
+    header = lines[start]
+    object_id = re.match(r"^\s*([0-9A-F]{24})", header).group(1)
+    indent = re.match(r"^(\s*)", header).group(1)
+    replacement = [
+        f'{indent}{object_id} /* XCLocalSwiftPackageReference '
+        '"Frameworks/LegacyBinaryCodable" */ = {\n',
+        f'{indent}\tisa = XCLocalSwiftPackageReference;\n',
+        f'{indent}\trelativePath = Frameworks/LegacyBinaryCodable;\n',
+        f'{indent}}};\n',
+    ]
+    lines[start:end] = replacement
+    project_text = "".join(lines)
+    project_text = project_text.replace(
+        'XCRemoteSwiftPackageReference "LegacyBinaryCodable"',
+        'XCLocalSwiftPackageReference "Frameworks/LegacyBinaryCodable"',
+    )
+    project.write_text(project_text, encoding="utf-8")
+
+    package_text = package.read_text(encoding="utf-8")
+    package_text, count = re.subn(
+        r'name:\s*"BinaryCodable",',
+        'name: "LegacyBinaryCodableSupport",',
+        package_text,
+        count=1,
+    )
+    if count == 0 and 'name: "LegacyBinaryCodableSupport"' not in package_text:
+        raise SystemExit("LegacyBinaryCodable Package.swift has an unexpected format")
+    package.write_text(package_text, encoding="utf-8")
+    return True
 
 
 def main() -> None:
@@ -74,9 +148,14 @@ def main() -> None:
     resolved = source / "sing-box.xcodeproj/project.xcworkspace/xcshareddata/swiftpm/Package.resolved"
     project_count = patch_project(project)
     pin_count = patch_resolved(resolved)
+    legacy_patched = patch_legacy_binary_codable(source)
     if "CodeEditSourceEditor" in project.read_text(encoding="utf-8"):
         raise SystemExit(f"CodeEditSourceEditor reference remains in {project}")
-    print(f"prepared iOS project: removed {project_count} PBX objects and {pin_count} package pins")
+    print(
+        "prepared iOS project: removed "
+        f"{project_count} PBX objects, {pin_count} package pins, "
+        f"legacy package localized={legacy_patched}"
+    )
 
 
 if __name__ == "__main__":

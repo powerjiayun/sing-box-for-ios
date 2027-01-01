@@ -218,6 +218,17 @@ jobs:
           fi
           python3 "${GITHUB_WORKSPACE}/scripts/patch_trollstore_compatibility.py" \
             --source "${HOME}/sing-box/clients/apple"
+          # Xcode 26.6 crashes when the project contains both the current
+          # BinaryCodable package and LegacyBinaryCodable, whose manifests
+          # share the same package name. Keep the pinned legacy implementation
+          # as a local package so the preparation script can give it a unique
+          # package identity before Xcode registers the graph.
+          legacy_package="${HOME}/sing-box/clients/apple/Frameworks/LegacyBinaryCodable"
+          if [ ! -f "${legacy_package}/Package.swift" ]; then
+            git clone --depth 1 --branch 2.0.3 \
+              https://github.com/christophhagen/LegacyBinaryCodable.git \
+              "${legacy_package}"
+          fi
           python3 "${GITHUB_WORKSPACE}/scripts/prepare_xcode_build.py" \
             --source "${HOME}/sing-box/clients/apple"
 
