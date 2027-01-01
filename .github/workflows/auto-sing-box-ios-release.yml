@@ -229,6 +229,12 @@ jobs:
               https://github.com/christophhagen/LegacyBinaryCodable.git \
               "${legacy_package}"
           fi
+          perception_package="${HOME}/sing-box/clients/apple/Frameworks/SwiftPerception"
+          if [ ! -f "${perception_package}/Package.swift" ]; then
+            git clone --depth 1 --branch 2.0.12 \
+              https://github.com/pointfreeco/swift-perception.git \
+              "${perception_package}"
+          fi
           python3 "${GITHUB_WORKSPACE}/scripts/prepare_xcode_build.py" \
             --source "${HOME}/sing-box/clients/apple"
 

@@ -16,6 +16,7 @@ from pathlib import Path
 REMOVE_PIN_IDENTITIES = {
     "rearrange",
     "swift-collections",
+    "swift-perception",
     "swiftlintplugin",
     "swifttreesitter",
     "textformation",
@@ -150,6 +151,75 @@ def patch_legacy_binary_codable(source: Path) -> bool:
     return True
 
 
+def patch_swift_perception(source: Path) -> bool:
+    """Use a local Perception package with a compatible Swift 6 manifest.
+
+    Xcode 26.5 selects swift-perception's Package@swift-6.0.swift. That
+    compatibility manifest still depends on xctest-dynamic-overlay, while the
+    main manifest uses swift-issue-reporting. The extra package triggers the
+    same Xcode package-graph crash, so keep the package local and align both
+    manifests with the main dependency.
+    """
+    project = source / "sing-box.xcodeproj/project.pbxproj"
+    package = source / "Frameworks/SwiftPerception/Package.swift"
+    compatibility_package = source / "Frameworks/SwiftPerception/Package@swift-6.0.swift"
+    if not project.is_file():
+        return False
+
+    project_text = project.read_text(encoding="utf-8")
+    marker = 'XCRemoteSwiftPackageReference "swift-perception"'
+    if marker not in project_text:
+        return False
+    if not package.is_file():
+        raise SystemExit(f"swift-perception package is missing at {package}")
+
+    lines = project_text.splitlines(keepends=True)
+    start = next(
+        (
+            index
+            for index, line in enumerate(lines)
+            if marker in line
+            and re.match(r"^\s*[0-9A-F]{24} /\*", line)
+            and " = {" in line
+        ),
+        None,
+    )
+    if start is None:
+        raise SystemExit("swift-perception package reference has an unexpected format")
+
+    end = start + 1
+    while end < len(lines) and not re.match(r"^\s*[0-9A-F]{24} /\*|^/\* End", lines[end]):
+        end += 1
+    header = lines[start]
+    object_id = re.match(r"^\s*([0-9A-F]{24})", header).group(1)
+    indent = re.match(r"^(\s*)", header).group(1)
+    replacement = [
+        f'{indent}{object_id} /* XCLocalSwiftPackageReference '
+        '"Frameworks/SwiftPerception" */ = {\n',
+        f'{indent}\tisa = XCLocalSwiftPackageReference;\n',
+        f'{indent}\trelativePath = Frameworks/SwiftPerception;\n',
+        f'{indent}}};\n',
+    ]
+    lines[start:end] = replacement
+    project_text = "".join(lines).replace(
+        marker,
+        'XCLocalSwiftPackageReference "Frameworks/SwiftPerception"',
+    )
+    project.write_text(project_text, encoding="utf-8")
+
+    if compatibility_package.is_file():
+        manifest_text = compatibility_package.read_text(encoding="utf-8")
+        manifest_text = manifest_text.replace(
+            'https://github.com/pointfreeco/xctest-dynamic-overlay',
+            'https://github.com/pointfreeco/swift-issue-reporting',
+        ).replace(
+            'package: "xctest-dynamic-overlay"',
+            'package: "swift-issue-reporting"',
+        )
+        compatibility_package.write_text(manifest_text, encoding="utf-8")
+    return True
+
+
 def main() -> None:
     parser = argparse.ArgumentParser()
     parser.add_argument("--source", type=Path, required=True)
@@ -160,12 +230,14 @@ def main() -> None:
     project_count = patch_project(project)
     pin_count = patch_resolved(resolved)
     legacy_patched = patch_legacy_binary_codable(source)
+    perception_patched = patch_swift_perception(source)
     if "CodeEditSourceEditor" in project.read_text(encoding="utf-8"):
         raise SystemExit(f"CodeEditSourceEditor reference remains in {project}")
     print(
         "prepared iOS project: removed "
         f"{project_count} PBX objects, {pin_count} package pins, "
-        f"legacy package localized={legacy_patched}"
+        f"legacy package localized={legacy_patched}, "
+        f"perception package localized={perception_patched}"
     )
 
 
