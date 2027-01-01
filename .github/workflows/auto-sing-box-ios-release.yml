@@ -22,7 +22,7 @@ on:
           - stable
           - beta
   schedule:
-    - cron: '7,37 * * * *'
+    - cron: '7,22,37,52 * * * *'
 
 permissions:
   contents: write

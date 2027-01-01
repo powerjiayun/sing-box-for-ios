@@ -22,7 +22,7 @@
 
 ## Actions 参数
 
-定时构建每小时第 7 分和第 37 分运行，使用上述默认值，并且每次只构建一个最新 Beta IPA。手动运行 `Auto build latest sing-box iOS release` 时可以覆盖 `bundle_id`、`app_group`，也可以把 `channel` 选为 `stable` 构建最新正式版。参数必须与签名工具最终使用的 Bundle ID 和 App Group 完全一致，否则应用可能在启动时因共享目录不匹配而闪退。
+工作流每 15 分钟检查一次最新 Beta 版本，计划在每小时的第 7、22、37、52 分钟运行。仓库中已有对应版本的 Release 时跳过构建，否则生成一个自签 IPA。手动运行 `Auto build latest sing-box iOS release` 时可以覆盖 `bundle_id`、`app_group`，也可以把 `channel` 选为 `stable` 构建最新正式版。参数必须与签名工具最终使用的 Bundle ID 和 App Group 完全一致，否则应用可能在启动时因共享目录不匹配而闪退。
 
 ## 本地构建和验证
 
