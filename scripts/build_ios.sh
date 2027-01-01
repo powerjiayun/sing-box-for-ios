@@ -109,14 +109,17 @@ args=(-project sing-box.xcodeproj -scheme SFI -destination 'generic/platform=iOS
 echo 'SFI stage: Resolve Swift packages'
 xcodebuild -resolvePackageDependencies "${args[@]}" -disablePackageRepositoryCache -skipPackageUpdates
 echo 'SFI stage: Compile SFI for iPhone'
+echo "Build host: macOS $(uname -m), destination: generic iOS"
+# Let Xcode choose architectures per target. Swift macros run on the Mac
+# (x86_64 on Intel), while the app and VPN extension run on arm64 iPhones.
 xcodebuild "${args[@]}" -sdk iphoneos -disableAutomaticPackageResolution build \
-  STRIP_INSTALLED_PRODUCT=NO ARCHS=arm64 ONLY_ACTIVE_ARCH=YES \
+  STRIP_INSTALLED_PRODUCT=NO \
   CODE_SIGNING_ALLOWED=NO CODE_SIGNING_REQUIRED=NO CODE_SIGN_IDENTITY="" \
   PROVISIONING_PROFILE_SPECIFIER="" COMPILER_INDEX_STORE_ENABLE=NO \
   SWIFT_SERIALIZE_DEBUGGING_OPTIONS=NO MARKETING_VERSION="$marketing_version" \
   CURRENT_PROJECT_VERSION="$build_number"
 
-echo 'SFI stage: Check main and VPN bundle versions'
+echo 'SFI stage: Check main and VPN bundle versions and architectures'
 app="$derived/Build/Products/Release-iphoneos/sing-box.app"
 for bundle in "$app" "$app/PlugIns/Extension.appex"; do
   if [[ "$(plutil -extract CFBundleShortVersionString raw -o - "$bundle/Info.plist")" != "$marketing_version" ||
@@ -124,6 +127,9 @@ for bundle in "$app" "$app/PlugIns/Extension.appex"; do
     echo "Wrong bundle version for $bundle, expected $marketing_version ($build_number)" >&2
     exit 1
   fi
+  executable="$(plutil -extract CFBundleExecutable raw -o - "$bundle/Info.plist")"
+  echo "$executable architectures: $(xcrun lipo -archs "$bundle/$executable")"
+  xcrun lipo -verify_arch arm64 "$bundle/$executable"
 done
 ipa="$repo/dist/sing-box-$version-self-sign.ipa"
 echo 'SFI stage: Package and sign IPA'

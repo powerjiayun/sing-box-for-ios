@@ -245,13 +245,13 @@ jobs:
             {
               echo "### iOS build failed"
               echo '```text'
-              grep -E 'error:|fatal:|^error |^No matching' "$log" | cut -c1-500 | sed -n '1,20p' || true
+              grep -E 'error:|fatal:|^error |^No matching|^warning: .*ARCHS' "$log" | cut -c1-500 | sed -n '1,20p' || true
               tail -n 25 "$log" | cut -c1-500
               echo '```'
             } >> "$GITHUB_STEP_SUMMARY"
             exit 1
           fi
-          grep -E '^sing-box [0-9]|^Apple client |^verified ' "$log" >> "$GITHUB_STEP_SUMMARY"
+          grep -E '^sing-box [0-9]|^Apple client |^Build host: |^[^ ]+ architectures: |^verified ' "$log" >> "$GITHUB_STEP_SUMMARY"
 
       - name: Upload build logs
         if: ${{ always() && matrix.should_build && steps.build_ipa.outcome == 'failure' }}
