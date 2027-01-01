@@ -14,9 +14,9 @@ on:
         default: 'group.shawdoor.top'
         type: string
       channel:
-        description: 'Release channel to build. Scheduled runs use stable.'
+        description: 'Release channel to build. Scheduled runs use beta.'
         required: false
-        default: 'stable'
+        default: 'beta'
         type: choice
         options:
           - stable
@@ -40,7 +40,7 @@ jobs:
   check:
     runs-on: ubuntu-latest
     env:
-      REQUESTED_CHANNEL: ${{ inputs.channel || 'stable' }}
+      REQUESTED_CHANNEL: ${{ inputs.channel || 'beta' }}
     outputs:
       matrix: ${{ steps.check_release.outputs.matrix }}
       any_should_build: ${{ steps.check_release.outputs.any_should_build }}
