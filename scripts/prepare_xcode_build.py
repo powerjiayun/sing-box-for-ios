@@ -81,6 +81,7 @@ def patch_legacy_binary_codable(source: Path) -> bool:
     """
     project = source / "sing-box.xcodeproj/project.pbxproj"
     package = source / "Frameworks/LegacyBinaryCodable/Package.swift"
+    compatibility_package = source / "Frameworks/LegacyBinaryCodable/Package@swift-5.5.swift"
     if not project.is_file():
         return False
 
@@ -126,16 +127,23 @@ def patch_legacy_binary_codable(source: Path) -> bool:
     )
     project.write_text(project_text, encoding="utf-8")
 
-    package_text = package.read_text(encoding="utf-8")
-    package_text, count = re.subn(
-        r'name:\s*"BinaryCodable",',
-        'name: "LegacyBinaryCodableSupport",',
-        package_text,
-        count=1,
-    )
-    if count == 0 and 'name: "LegacyBinaryCodableSupport"' not in package_text:
-        raise SystemExit("LegacyBinaryCodable Package.swift has an unexpected format")
-    package.write_text(package_text, encoding="utf-8")
+    # Swift 5.5 and older toolchains prefer the compatibility manifest. Xcode
+    # 26.5 can therefore still see the old ``BinaryCodable`` package name if
+    # only Package.swift is renamed. Patch every manifest that exists.
+    manifests = [package]
+    if compatibility_package.is_file():
+        manifests.append(compatibility_package)
+    for manifest in manifests:
+        manifest_text = manifest.read_text(encoding="utf-8")
+        manifest_text, count = re.subn(
+            r'name:\s*"BinaryCodable",',
+            'name: "LegacyBinaryCodableSupport",',
+            manifest_text,
+            count=1,
+        )
+        if count == 0 and 'name: "LegacyBinaryCodableSupport"' not in manifest_text:
+            raise SystemExit(f"{manifest.name} has an unexpected package name")
+        manifest.write_text(manifest_text, encoding="utf-8")
     return True
 
 
