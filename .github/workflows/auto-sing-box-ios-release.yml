@@ -182,6 +182,10 @@ jobs:
           export SCHEME_NAME=SFI
           cd "${HOME}/sing-box"
 
+          git apply --check --whitespace=nowarn \
+            "${GITHUB_WORKSPACE}/patches/sfi-import-fix.patch"
+          git apply --whitespace=nowarn \
+            "${GITHUB_WORKSPACE}/patches/sfi-import-fix.patch"
           python3 "${GITHUB_WORKSPACE}/scripts/patch_trollstore_compatibility.py" \
             --source "${HOME}/sing-box"
 
@@ -228,11 +232,13 @@ jobs:
             --app "${app_path}" \
             --output "${GITHUB_WORKSPACE}/dist/sing-box-${SING_VERSION}-VPN-self-sign.ipa" \
             --bundle-id "${SELF_SIGN_BUNDLE_ID}" \
-            --app-group "${SELF_SIGN_APP_GROUP}"
+            --app-group "${SELF_SIGN_APP_GROUP}" \
+            --adhoc-sign
           python3 "${GITHUB_WORKSPACE}/scripts/package_self_sign_ipa.py" verify \
             --ipa "${GITHUB_WORKSPACE}/dist/sing-box-${SING_VERSION}-VPN-self-sign.ipa" \
             --bundle-id "${SELF_SIGN_BUNDLE_ID}" \
-            --app-group "${SELF_SIGN_APP_GROUP}"
+            --app-group "${SELF_SIGN_APP_GROUP}" \
+            --allow-adhoc-sign
 
       - name: Upload build logs
         if: ${{ always() && matrix.should_build && steps.build_ipa.outcome == 'failure' }}
@@ -279,7 +285,7 @@ jobs:
             Bundle ID: `${{ env.SELF_SIGN_BUNDLE_ID }}`
             App Group: `${{ env.SELF_SIGN_APP_GROUP }}`
 
-            This IPA is unsigned and must be re-signed with a certificate and provisioning profile in LCSign, ESign, AltStore, or another iOS signing tool.
+            This IPA has a minimal ad-hoc signature with the App Group entitlement retained for TrollStore. LCSign, ESign, AltStore, or another iOS signing tool can replace it with the user's certificate and provisioning profile.
           files: |
             dist/*-VPN-self-sign.ipa
             dist/SHA256SUMS

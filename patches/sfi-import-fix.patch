@@ -1,0 +1,469 @@
+diff --git a/ApplicationLibrary/Views/Profile/NewProfileView.swift b/ApplicationLibrary/Views/Profile/NewProfileView.swift
+--- a/ApplicationLibrary/Views/Profile/NewProfileView.swift
++++ b/ApplicationLibrary/Views/Profile/NewProfileView.swift
+@@ -19,17 +19,15 @@
+         public let url: String
+     }
+ 
+-    public struct LocalImportRequest: Hashable, Identifiable {
+-        public var id: String {
+-            fileURL.absoluteString
+-        }
+-
++    public struct LocalImportRequest: Identifiable, Sendable {
++        public let id = UUID()
+         public let name: String
+         public let fileURL: URL
+-
+-        public init(name: String, fileURL: URL) {
+-            self.name = name
+-            self.fileURL = fileURL
++        let content: String
++
++        public static func read(_ url: URL) async throws -> Self {
++            let content = try await BlockingIO.run { try url.readJSONProfile() }
++            return Self(name: url.deletingPathExtension().lastPathComponent, fileURL: url, content: content)
+         }
+     }
+ 
+@@ -54,7 +52,11 @@
+ 
+     private static var profileTypeOptions: [FormPickerOption<ProfileType>] {
+         var options = [FormPickerOption(ProfileType.local, String(localized: "Local"))]
+-        #if !os(tvOS)
++        #if os(iOS)
++            if Bundle.main.object(forInfoDictionaryKey: "NSUbiquitousContainers") != nil {
++                options.append(FormPickerOption(ProfileType.icloud, String(localized: "iCloud")))
++            }
++        #elseif !os(tvOS)
+             options.append(FormPickerOption(ProfileType.icloud, String(localized: "iCloud")))
+         #endif
+         options.append(FormPickerOption(ProfileType.remote, String(localized: "Remote")))
+@@ -95,8 +97,8 @@
+                                 Text("File Path")
+                                 Spacer()
+                                 Spacer()
+-                                if let fileURL = viewModel.fileURL {
+-                                    Button(fileURL.fileName) {
++                                if let fileURL = viewModel.localImportRequest?.fileURL {
++                                    Button(fileURL.lastPathComponent) {
+                                         viewModel.pickerPresented = true
+                                     }
+                                 } else {
+@@ -186,7 +188,7 @@
+                     }
+                 }
+             }
+-            .disabled(viewModel.isSaving)
++            .disabled(viewModel.isSaving || viewModel.isReading)
+             .alert($viewModel.alert)
+             .fileImporter(
+                 isPresented: $viewModel.pickerPresented,
+@@ -195,8 +197,8 @@
+             ) { result in
+                 do {
+                     let urls = try result.get()
+-                    if !urls.isEmpty {
+-                        viewModel.fileURL = urls[0]
++                    if let url = urls.first {
++                        Task { await viewModel.selectFile(url) }
+                     }
+                 } catch {
+                     viewModel.alert = AlertState(action: "read imported profile file", error: error)
+@@ -208,7 +210,7 @@
+         private var iOSBody: some View {
+             return formContent
+                 .navigationTitle("New Profile")
+-                .disabled(viewModel.isSaving)
++                .disabled(viewModel.isSaving || viewModel.isReading)
+                 .alert($viewModel.alert)
+                 .onChangeCompat(of: viewModel.createSucceeded) { newValue in
+                     if newValue, ownsDismiss {
+@@ -218,13 +220,13 @@
+             #if os(iOS)
+                 .fileImporter(
+                     isPresented: $viewModel.pickerPresented,
+-                    allowedContentTypes: [.json],
++                    allowedContentTypes: [.data],
+                     allowsMultipleSelection: false
+                 ) { result in
+                     do {
+                         let urls = try result.get()
+-                        if !urls.isEmpty {
+-                            viewModel.fileURL = urls[0]
++                        if let url = urls.first {
++                            Task { await viewModel.selectFile(url) }
+                         }
+                     } catch {
+                         viewModel.alert = AlertState(action: "read imported profile file", error: error)
+diff --git a/ApplicationLibrary/Views/Profile/NewProfileViewModel.swift b/ApplicationLibrary/Views/Profile/NewProfileViewModel.swift
+--- a/ApplicationLibrary/Views/Profile/NewProfileViewModel.swift
++++ b/ApplicationLibrary/Views/Profile/NewProfileViewModel.swift
+@@ -16,7 +16,8 @@
+         public var profileType = ProfileType.remote
+     #endif
+     public var fileImport = false
+-    public var fileURL: URL?
++    public private(set) var localImportRequest: NewProfileView.LocalImportRequest?
++    public private(set) var isReading = false
+     public var remotePath = ""
+     public var autoUpdate = true
+     public var autoUpdateInterval: Int32 = 60
+@@ -35,7 +36,21 @@
+             profileName = localImportRequest.name
+             profileType = .local
+             fileImport = true
+-            fileURL = localImportRequest.fileURL
++            self.localImportRequest = localImportRequest
++        }
++    }
++
++    public func selectFile(_ url: URL) async {
++        guard !isReading, !isSaving else { return }
++        isReading = true
++        defer { isReading = false }
++        localImportRequest = nil
++        do {
++            let request = try await NewProfileView.LocalImportRequest.read(url)
++            localImportRequest = request
++            if profileName.isEmpty { profileName = request.name }
++        } catch {
++            alert = AlertState(action: "read imported profile file", error: error)
+         }
+     }
+ 
+@@ -43,7 +58,7 @@
+         profileName = ""
+         profileType = .local
+         fileImport = false
+-        fileURL = nil
++        localImportRequest = nil
+         remotePath = ""
+     }
+ 
+@@ -102,7 +117,7 @@
+         let profileName = await profileName
+         let profileType = await profileType
+         let fileImport = await fileImport
+-        let fileURL = await fileURL
++        let selectedContent = await localImportRequest?.content
+         let remotePath = await remotePath
+         let autoUpdate = await autoUpdate
+         let autoUpdateInterval = await autoUpdateInterval
+@@ -113,14 +128,10 @@
+             try await BlockingIO.run {
+                 let configContent: String
+                 if fileImport {
+-                    guard let fileURL else {
++                    guard let selectedContent else {
+                         throw NSError(domain: "NewProfileViewModel", code: 0, userInfo: [NSLocalizedDescriptionKey: String(localized: "Missing file")])
+                     }
+-                    configContent = try fileURL.withRequiredSecurityScopedAccess(
+-                        or: NSError(domain: "NewProfileViewModel", code: 0, userInfo: [NSLocalizedDescriptionKey: String(localized: "Missing access to selected file")])
+-                    ) {
+-                        try String(contentsOf: fileURL)
+-                    }
++                    configContent = selectedContent
+                 } else {
+                     configContent = "{}"
+                 }
+diff --git a/ApplicationLibrary/Views/Profile/NewProfileMenuView.swift b/ApplicationLibrary/Views/Profile/NewProfileMenuView.swift
+--- a/ApplicationLibrary/Views/Profile/NewProfileMenuView.swift
++++ b/ApplicationLibrary/Views/Profile/NewProfileMenuView.swift
+@@ -16,6 +16,11 @@
+     #if !os(tvOS)
+         @State private var showFileImporter = false
+         @State private var showQRScanner = false
++        @State private var readingFile = false
++    #endif
++    #if os(iOS)
++        @Environment(\.scenePhase) private var scenePhase
++        @State private var documents: [URL] = []
+     #endif
+     #if os(macOS)
+         @State private var showNewProfile = false
+@@ -28,7 +33,13 @@
+ 
+     #if !os(tvOS)
+         private static var importContentTypes: [UTType] {
+-            ["bpf", "json"].flatMap { UTType.types(tag: $0, tagClass: .filenameExtension, conformingTo: nil) }
++            #if os(iOS)
++                // Some providers label JSONC as plain text or generic data.
++                // Check the filename after selection, before reading any bytes.
++                [.data]
++            #else
++                ["bpf", "json", "jsonc"].flatMap { UTType.types(tag: $0, tagClass: .filenameExtension, conformingTo: nil) }
++            #endif
+         }
+     #endif
+ 
+@@ -153,6 +164,28 @@
+             dismiss()
+         }
+     }
++
++    #if os(iOS)
++        private func refreshDocuments() async {
++            do {
++                documents = try await BlockingIO.run {
++                    let manager = FileManager.default
++                    let folder = try manager.url(for: .documentDirectory, in: .userDomainMask, appropriateFor: nil, create: true)
++                    return try manager.contentsOfDirectory(
++                        at: folder, includingPropertiesForKeys: [.isRegularFileKey, .isSymbolicLinkKey], options: .skipsHiddenFiles
++                    ).filter { url in
++                        guard url.isJSONProfile || url.pathExtension.lowercased() == "bpf",
++                              let values = try? url.resourceValues(forKeys: [.isRegularFileKey, .isSymbolicLinkKey])
++                        else { return false }
++                        return values.isRegularFile == true && values.isSymbolicLink != true
++                    }.sorted { $0.lastPathComponent.localizedStandardCompare($1.lastPathComponent) == .orderedAscending }
++                }
++            } catch {
++                documents = []
++                alert = AlertState(action: "read imported profile file", error: error)
++            }
++        }
++    #endif
+ 
+     private var menuContent: some View {
+         FormView {
+@@ -204,7 +237,29 @@
+                     }
+                 #endif
+             }
+-        }
++            #if os(iOS)
++                Section {
++                    ForEach(documents, id: \.self) { url in
++                        FormButton {
++                            handleFileImport(.success([url]))
++                        } label: {
++                            Label { Text(verbatim: url.lastPathComponent) } icon: { Image(systemName: "doc.text") }
++                        }
++                    }
++                } header: {
++                    Text("On My iPhone / sing-box")
++                } footer: {
++                    Text("Save a .json, .jsonc or .bpf file in this folder, then tap its name here.")
++                }
++            #endif
++        }
++        #if os(iOS)
++        .task(id: scenePhase) {
++            if scenePhase == .active { await refreshDocuments() }
++        }
++        .disabled(readingFile)
++        .overlay { if readingFile { ProgressView() } }
++        #endif
+     }
+ 
+     #if !os(tvOS)
+@@ -212,20 +267,17 @@
+             Task { @MainActor in
+                 do {
+                     let urls = try result.get()
+-                    guard let url = urls.first else { return }
+-
+-                    if url.pathExtension.lowercased() == "json" {
+-                        let fileName = url.deletingPathExtension().lastPathComponent
+-                        localImportRequest = NewProfileView.LocalImportRequest(name: fileName, fileURL: url)
++                    guard let url = urls.first, !readingFile else { return }
++                    readingFile = true
++                    defer { readingFile = false }
++
++                    if url.pathExtension.lowercased() != "bpf" {
++                        localImportRequest = try await NewProfileView.LocalImportRequest.read(url)
+                         return
+                     }
+ 
+                     let data = try await BlockingIO.run {
+-                        try url.withRequiredSecurityScopedAccess(
+-                            or: NSError(domain: "NewProfileMenuView", code: 0, userInfo: [NSLocalizedDescriptionKey: String(localized: "Missing access to selected file")])
+-                        ) {
+-                            try Data(contentsOf: url)
+-                        }
++                        try url.readProfileData()
+                     }
+                     let content = try ProfileContent.from(data)
+ 
+diff --git a/Library/Shared/URL+SecurityScopedAccess.swift b/Library/Shared/URL+SecurityScopedAccess.swift
+--- a/Library/Shared/URL+SecurityScopedAccess.swift
++++ b/Library/Shared/URL+SecurityScopedAccess.swift
+@@ -1,4 +1,46 @@
+ import Foundation
++
++public extension URL {
++    var isJSONProfile: Bool {
++        isFileURL && ["json", "jsonc"].contains(pathExtension.lowercased())
++    }
++
++    /// Call off the main thread. A file in Documents may already be readable
++    /// without a new scope, and Files providers may need to download the item.
++    func readProfileData() throws -> Data {
++        guard isFileURL else { throw CocoaError(.fileReadUnsupportedScheme) }
++        return try withSecurityScopedAccess {
++            var coordinationError: NSError?
++            var result: Result<Data, Error>?
++            NSFileCoordinator().coordinate(readingItemAt: self, options: [], error: &coordinationError) { url in
++                result = Result { try Data(contentsOf: url) }
++            }
++            if let coordinationError { throw coordinationError }
++            guard let result else { throw CocoaError(.fileReadUnknown) }
++            return try result.get()
++        }
++    }
++
++    func readJSONProfile() throws -> String {
++        guard isJSONProfile else { throw CocoaError(.fileReadUnsupportedScheme, userInfo: [
++            NSLocalizedDescriptionKey: String(localized: "Choose a .json or .jsonc configuration file."),
++        ]) }
++        let data = try readProfileData()
++        let encoding: String.Encoding
++        if data.starts(with: [0xFF, 0xFE, 0, 0]) || data.starts(with: [0, 0, 0xFE, 0xFF]) {
++            encoding = .utf32
++        } else if data.starts(with: [0xFF, 0xFE]) || data.starts(with: [0xFE, 0xFF]) {
++            encoding = .utf16
++        } else {
++            encoding = .utf8
++        }
++        guard var text = String(data: data, encoding: encoding) else {
++            throw CocoaError(.fileReadInapplicableStringEncoding)
++        }
++        if text.first == "\u{FEFF}" { text.removeFirst() }
++        return text
++    }
++}
+ 
+ public extension URL {
+     /// Best-effort security-scoped access:
+diff --git a/SFI/Info.plist b/SFI/Info.plist
+--- a/SFI/Info.plist
++++ b/SFI/Info.plist
+@@ -20,6 +20,19 @@
+ 			<key>LSItemContentTypes</key>
+ 			<array>
+ 				<string>$(BASE_PACKAGE_IDENTIFIER).profile</string>
++			</array>
++		</dict>
++		<dict>
++			<key>CFBundleTypeName</key>
++			<string>sing-box JSON Configuration</string>
++			<key>CFBundleTypeRole</key>
++			<string>Viewer</string>
++			<key>LSHandlerRank</key>
++			<string>Alternate</string>
++			<key>LSItemContentTypes</key>
++			<array>
++				<string>public.json</string>
++				<string>$(BASE_PACKAGE_IDENTIFIER).jsonc</string>
+ 			</array>
+ 		</dict>
+ 	</array>
+@@ -156,6 +169,23 @@
+ 	<key>UTImportedTypeDeclarations</key>
+ 	<array>
+ 		<dict>
++			<key>UTTypeIdentifier</key>
++			<string>$(BASE_PACKAGE_IDENTIFIER).jsonc</string>
++			<key>UTTypeDescription</key>
++			<string>JSON with Comments</string>
++			<key>UTTypeConformsTo</key>
++			<array>
++				<string>public.text</string>
++			</array>
++			<key>UTTypeTagSpecification</key>
++			<dict>
++				<key>public.filename-extension</key>
++				<array>
++					<string>jsonc</string>
++				</array>
++			</dict>
++		</dict>
++		<dict>
+ 			<key>UTTypeConformsTo</key>
+ 			<array>
+ 				<string>public.item</string>
+diff --git a/SFI/MainView.swift b/SFI/MainView.swift
+--- a/SFI/MainView.swift
++++ b/SFI/MainView.swift
+@@ -22,6 +22,7 @@
+     }()
+ 
+     @State private var importProfile: ProfileContent?
++    @State private var localImport: NewProfileView.LocalImportRequest?
+     @State private var importRemoteProfile: ImportRemoteProfile?
+     @State private var alert: AlertState?
+     @State private var showGroups = false
+@@ -392,6 +393,16 @@
+             .sheet(isPresented: $showConnections) {
+                 ConnectionsSheetContent()
+             }
++            .sheet(item: $localImport) { request in
++                NavigationSheet(title: String(localized: "Import Profile")) {
++                    NewProfileView(localImportRequest: request, onSuccess: { profile in
++                        await SharedPreferences.selectedProfileID.set(profile.mustID)
++                        selection = .dashboard
++                    })
++                    .environmentModel(environments)
++                }
++                .environment(\.tabBottomInset, 0)
++            }
+             .onChangeCompat(of: buttonState.showGroupsButton) { newValue in
+                 if !newValue {
+                     showGroups = false
+@@ -561,7 +572,15 @@
+             } catch {
+                 alert = AlertState(action: "parse remote profile import link", error: error)
+             }
+-        } else if url.pathExtension == "bpf" {
++        } else if url.isJSONProfile {
++            Task { @MainActor in
++                do {
++                    localImport = try await NewProfileView.LocalImportRequest.read(url)
++                } catch {
++                    alert = AlertState(action: "read imported profile file", error: error)
++                }
++            }
++        } else if url.isFileURL, url.pathExtension.lowercased() == "bpf" {
+             do {
+                 importProfile = try url.withSecurityScopedAccess {
+                     try .from(Data(contentsOf: url))
+diff --git a/Localizable.xcstrings b/Localizable.xcstrings
+--- a/Localizable.xcstrings
++++ b/Localizable.xcstrings
+@@ -1,6 +1,36 @@
+ {
+   "sourceLanguage" : "en",
+   "strings" : {
++    "Save a .json, .jsonc or .bpf file in this folder, then tap its name here." : {
++      "localizations" : {
++        "zh-Hans" : {
++          "stringUnit" : {
++            "state" : "translated",
++            "value" : "将 .json、.jsonc 或 .bpf 文件存入此文件夹，再在这里轻点文件名。"
++          }
++        }
++      }
++    },
++    "On My iPhone / sing-box" : {
++      "localizations" : {
++        "zh-Hans" : {
++          "stringUnit" : {
++            "state" : "translated",
++            "value" : "我的 iPhone / sing-box"
++          }
++        }
++      }
++    },
++    "Choose a .json or .jsonc configuration file." : {
++      "localizations" : {
++        "zh-Hans" : {
++          "stringUnit" : {
++            "state" : "translated",
++            "value" : "请选择 .json 或 .jsonc 格式的配置文件。"
++          }
++        }
++      }
++    },
+     "%lld Profiles" : {
+       "localizations" : {
+         "ar" : {

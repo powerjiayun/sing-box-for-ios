@@ -206,6 +206,76 @@ def copy_app(app: Path, destination: Path) -> None:
     remove_stale_signatures(destination)
 
 
+def _write_entitlements(path: Path, app_group: str) -> None:
+    path.write_bytes(plistlib.dumps({
+        "com.apple.developer.networking.networkextension": [VPN_POINT.removeprefix("com.apple.networkextension.")],
+        "com.apple.security.application-groups": [app_group],
+    }, fmt=plistlib.FMT_XML, sort_keys=False))
+
+
+def _is_macho(path: Path) -> bool:
+    return "Mach-O" in subprocess.run(
+        ["file", "-b", str(path)],
+        check=False,
+        capture_output=True,
+        text=True,
+    ).stdout
+
+
+def sign_adhoc(app: Path, app_group: str) -> None:
+    """Add a minimal ad-hoc signature that TrollStore can preserve.
+
+    LCSign replaces this signature with the user's provisioning profile. The
+    entitlements intentionally contain only the packet-tunnel and App Group
+    permissions required by the reduced VPN bundle.
+    """
+    extension = keep_vpn_extension(app)
+    with tempfile.TemporaryDirectory(prefix="sing-box-adhoc-entitlements-") as temporary:
+        entitlements = Path(temporary) / "entitlements.plist"
+        _write_entitlements(entitlements, app_group)
+
+        binaries = [
+            path for path in app.rglob("*")
+            if path.is_file() and not path.is_symlink() and _is_macho(path)
+        ]
+        for path in sorted(binaries, key=lambda item: len(item.parts), reverse=True):
+            subprocess.run(
+                ["codesign", "--force", "--sign", "-", "--timestamp=none", str(path)],
+                check=True,
+                stdout=subprocess.DEVNULL,
+            )
+
+        for bundle in (extension, app):
+            subprocess.run(
+                [
+                    "codesign", "--force", "--sign", "-", "--timestamp=none",
+                    "--entitlements", str(entitlements), str(bundle),
+                ],
+                check=True,
+                stdout=subprocess.DEVNULL,
+            )
+
+
+def verify_adhoc_signature(app: Path, app_group: str) -> None:
+    result = subprocess.run(
+        ["codesign", "--verify", "--deep", "--strict", str(app)],
+        check=False,
+        capture_output=True,
+        text=True,
+    )
+    if result.returncode != 0:
+        die(f"ad-hoc signature verification failed: {result.stderr.strip()}")
+    entitlements = subprocess.run(
+        ["codesign", "-d", "--entitlements", "-", str(app)],
+        check=False,
+        capture_output=True,
+        text=True,
+    )
+    output = entitlements.stdout + entitlements.stderr
+    if app_group not in output or "com.apple.security.application-groups" not in output:
+        die("ad-hoc signature does not contain the requested App Group")
+
+
 def zip_payload(work: Path, output: Path) -> None:
     output.parent.mkdir(parents=True, exist_ok=True)
     temporary = work / "package.ipa"
@@ -224,7 +294,7 @@ def zip_payload(work: Path, output: Path) -> None:
     temporary.replace(output)
 
 
-def package(app: Path, output: Path, bundle_id: str, app_group: str) -> None:
+def package(app: Path, output: Path, bundle_id: str, app_group: str, *, adhoc_sign: bool = False) -> None:
     bundle_id = validate_identifier(bundle_id, "bundle ID")
     app_group = validate_identifier(app_group, "App Group")
     with tempfile.TemporaryDirectory(prefix="sing-box-self-sign-") as temporary:
@@ -235,8 +305,10 @@ def package(app: Path, output: Path, bundle_id: str, app_group: str) -> None:
         patch_info(copied_app / "Info.plist", bundle_id, app_group, extension=False)
         patch_info(extension / "Info.plist", bundle_id, app_group, extension=True)
         remove_stale_signatures(copied_app)
+        if adhoc_sign:
+            sign_adhoc(copied_app, app_group)
         zip_payload(work, output)
-    verify(output, bundle_id, app_group)
+    verify(output, bundle_id, app_group, allow_adhoc=adhoc_sign)
 
 
 def payload_app_name(names: Iterable[str]) -> str:
@@ -247,7 +319,7 @@ def payload_app_name(names: Iterable[str]) -> str:
     return apps[0]
 
 
-def verify(ipa: Path, bundle_id: str, app_group: str) -> None:
+def verify(ipa: Path, bundle_id: str, app_group: str, *, allow_adhoc: bool = False) -> None:
     bundle_id = validate_identifier(bundle_id, "bundle ID")
     app_group = validate_identifier(app_group, "App Group")
     if not ipa.is_file():
@@ -258,13 +330,16 @@ def verify(ipa: Path, bundle_id: str, app_group: str) -> None:
         names = archive.namelist()
         app_name = payload_app_name(names)
         forbidden = [name for name in names if name.endswith("embedded.mobileprovision") or "/_CodeSignature/" in name]
-        if forbidden:
+        if forbidden and not allow_adhoc:
             die(f"unsigned output contains stale signatures: {forbidden[:3]}")
         with tempfile.TemporaryDirectory(prefix="sing-box-self-sign-verify-") as temporary:
             root = Path(temporary)
             archive.extractall(root)
             app = root / "Payload" / app_name
-            verify_no_embedded_signatures(app)
+            if allow_adhoc:
+                verify_adhoc_signature(app, app_group)
+            else:
+                verify_no_embedded_signatures(app)
             info = load_plist(app / "Info.plist")
             if info.get("CFBundleIdentifier") != bundle_id:
                 die("main bundle ID does not match requested bundle ID")
@@ -308,15 +383,17 @@ def main() -> None:
     package_parser.add_argument("--output", type=Path, required=True)
     package_parser.add_argument("--bundle-id", default=DEFAULT_BUNDLE_ID)
     package_parser.add_argument("--app-group", default=DEFAULT_APP_GROUP)
+    package_parser.add_argument("--adhoc-sign", action="store_true")
     verify_parser = subparsers.add_parser("verify")
     verify_parser.add_argument("--ipa", type=Path, required=True)
     verify_parser.add_argument("--bundle-id", default=DEFAULT_BUNDLE_ID)
     verify_parser.add_argument("--app-group", default=DEFAULT_APP_GROUP)
+    verify_parser.add_argument("--allow-adhoc-sign", action="store_true")
     args = parser.parse_args()
     if args.command == "package":
-        package(args.app, args.output, args.bundle_id, args.app_group)
+        package(args.app, args.output, args.bundle_id, args.app_group, adhoc_sign=args.adhoc_sign)
     else:
-        verify(args.ipa, args.bundle_id, args.app_group)
+        verify(args.ipa, args.bundle_id, args.app_group, allow_adhoc=args.allow_adhoc_sign)
 
 
 if __name__ == "__main__":
