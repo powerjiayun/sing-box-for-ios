@@ -131,8 +131,12 @@ for bundle in "$app" "$app/PlugIns/Extension.appex"; do
     exit 1
   fi
   executable="$(plutil -extract CFBundleExecutable raw -o - "$bundle/Info.plist")"
-  echo "$executable architectures: $(xcrun lipo -archs "$bundle/$executable")"
-  xcrun lipo -verify_arch arm64 "$bundle/$executable"
+  architectures="$(xcrun lipo -archs "$bundle/$executable")"
+  echo "$executable architectures: $architectures"
+  if [[ " $architectures " != *" arm64 "* ]]; then
+    echo "Missing arm64 architecture in $bundle/$executable" >&2
+    exit 1
+  fi
 done
 ipa="$repo/dist/sing-box-$version-self-sign.ipa"
 echo 'SFI stage: Package and sign IPA'

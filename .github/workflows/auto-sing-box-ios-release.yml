@@ -71,7 +71,7 @@ jobs:
           set -euo pipefail
 
           github_curl() {
-            curl --location --silent --show-error \
+            curl --http1.1 --location --silent --show-error \
               --retry 6 --retry-delay 5 --retry-max-time 120 --retry-connrefused \
               "$@"
           }
