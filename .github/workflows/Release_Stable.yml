@@ -1,0 +1,25 @@
+name: Release_Stable
+
+on:
+  schedule:
+    - cron: '12,42 * * * *'
+  workflow_dispatch:
+    inputs:
+      runner:
+        description: 'macOS host for the iPhone arm64 build'
+        type: choice
+        default: macos-26-intel
+        options:
+          - macos-26-intel
+          - macos-latest
+
+permissions:
+  contents: write
+  actions: write
+
+jobs:
+  stable:
+    uses: ./.github/workflows/auto-sing-box-ios-release.yml
+    with:
+      channel: stable
+      runner: ${{ inputs.runner || 'macos-26-intel' }}

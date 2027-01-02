@@ -1,6 +1,14 @@
 name: Auto build latest sing-box iOS release
 
 on:
+  workflow_call:
+    inputs:
+      channel:
+        required: true
+        type: string
+      runner:
+        required: true
+        type: string
   workflow_dispatch:
     inputs:
       bundle_id:
@@ -43,7 +51,7 @@ permissions:
   actions: write
 
 concurrency:
-  group: auto-sing-box-ios-release
+  group: auto-sing-box-ios-release-${{ inputs.channel || 'beta' }}
   cancel-in-progress: false
 
 env:
@@ -76,14 +84,26 @@ jobs:
               "$@"
           }
 
+          case "$REQUESTED_CHANNEL" in
+            stable) endpoint="releases/latest" ;;
+            beta) endpoint="releases?per_page=100" ;;
+            *) echo "Unknown release channel: $REQUESTED_CHANNEL" >&2; exit 1 ;;
+          esac
           upstream_json="$(github_curl --fail \
             -H "Accept: application/vnd.github+json" \
-            -H "Authorization: Bearer ${GITHUB_TOKEN}" \
+            -H "Authorization: Bearer $GITHUB_TOKEN" \
             -H "X-GitHub-Api-Version: 2022-11-28" \
-            "https://api.github.com/repos/SagerNet/sing-box/releases?per_page=100")"
+            "https://api.github.com/repos/SagerNet/sing-box/$endpoint")"
 
-          stable_release="$(jq -c '[.[] | select(.draft == false and .prerelease == false)] | sort_by(.published_at) | last // {}' <<< "${upstream_json}")"
-          beta_release="$(jq -c '[.[] | select(.draft == false and .prerelease == true)] | sort_by(.published_at) | last // {}' <<< "${upstream_json}")"
+          if [[ "$REQUESTED_CHANNEL" == stable ]]; then
+            release="$(jq -ce 'select(.draft == false and .prerelease == false)
+              | select(.tag_name | test("^v[0-9]+[.][0-9]+[.][0-9]+$"))' <<< "$upstream_json")" || {
+              echo "Expected a published stable sing-box release." >&2
+              exit 1
+            }
+          else
+            release="$(jq -c '[.[] | select(.draft == false and .prerelease == true)] | sort_by(.published_at) | last // {}' <<< "$upstream_json")"
+          fi
 
           check_release() {
             local channel="$1"
@@ -127,14 +147,7 @@ jobs:
               '{channel: $channel, version: $version, tag_name: $tag_name, prerelease: ($prerelease == "true"), upstream_url: $upstream_url, should_build: ($should_build == "true")}'
           }
 
-          stable_entry="$(check_release stable "${stable_release}")"
-          beta_entry="$(check_release beta "${beta_release}")"
-          all_entries="$(jq -cn --argjson stable "${stable_entry}" --argjson beta "${beta_entry}" '{include: [$stable, $beta]}')"
-          selected_entry="$(jq -c --arg channel "${REQUESTED_CHANNEL}" '.include[] | select(.channel == $channel)' <<< "${all_entries}")"
-          if [ -z "${selected_entry}" ]; then
-            echo "No release candidate found for channel ${REQUESTED_CHANNEL}." >&2
-            exit 1
-          fi
+          selected_entry="$(check_release "$REQUESTED_CHANNEL" "$release")"
           matrix_json="$(jq -cn --argjson selected "${selected_entry}" '{include: [$selected]}')"
           any_should_build="$(jq -r '[.include[].should_build] | any' <<< "${matrix_json}")"
 

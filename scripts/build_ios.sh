@@ -67,6 +67,9 @@ if [[ "$version" == 1.15.0-beta.8 ]]; then
   git -C "$apple" apply --check "$repo/patches/sfi-groups-apple.patch"
   git -C "$core" apply "$repo/patches/sfi-groups-core.patch"
   git -C "$apple" apply "$repo/patches/sfi-groups-apple.patch"
+fi
+
+if [[ "$version" == 1.15.0-beta.8 || "$version" == 1.14.13 ]]; then
   # Xcode 26 requires iOS 16 for conditional toolbar items. Both sidebar
   # callers already require iOS 16 or later. Keep the iOS 15 tab fallback.
   git -C "$apple" apply "$repo/patches/sfi-sidebar-availability.patch"
@@ -96,7 +99,8 @@ echo 'SFI stage: Compile Libbox'
 go version
 if [[ "$backend" == gomobile ]]; then
   make lib_install
-  go run ./cmd/internal/build_libbox -target apple -platform ios
+  # A bare ios target also builds both simulator slices in gomobile.
+  go run ./cmd/internal/build_libbox -target apple -platform ios/arm64
   mv Libbox.xcframework "$apple/"
 else
   GOTOOLCHAIN=local make lib_apple TARGET=ios/arm64 VERSION="$version" OUT="$apple/Frameworks"
@@ -110,7 +114,18 @@ args=(-project sing-box.xcodeproj -scheme SFI -destination 'generic/platform=iOS
       -configuration Release -derivedDataPath "$derived" -clonedSourcePackagesDirPath "$spm"
       -skipPackagePluginValidation -skipMacroValidation)
 echo 'SFI stage: Resolve Swift packages'
-xcodebuild -resolvePackageDependencies "${args[@]}" -disablePackageRepositoryCache -skipPackageUpdates
+# Retry SwiftPM in place so an interrupted clone does not rebuild Libbox.
+for attempt in 1 2 3; do
+  if xcodebuild -resolvePackageDependencies "${args[@]}" -disablePackageRepositoryCache -skipPackageUpdates; then
+    break
+  fi
+  if [[ "$attempt" == 3 ]]; then
+    echo "Swift package resolution failed after $attempt attempts" >&2
+    exit 1
+  fi
+  echo "Swift package resolution failed on attempt $attempt, retrying in $((attempt * 10))s" >&2
+  sleep "$((attempt * 10))"
+done
 echo 'SFI stage: Compile SFI for iPhone'
 echo "Build host: macOS $(uname -m), destination: generic iOS"
 # Let Xcode choose architectures per target. Swift macros run on the Mac

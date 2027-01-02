@@ -22,9 +22,18 @@
 
 ## Actions 参数
 
-工作流每 15 分钟检查一次最新 Beta 版本，计划在每小时的第 7、22、37、52 分钟运行。仓库中已有对应版本的 Release 时跳过构建，否则生成一个自签 IPA。手动运行 `Auto build latest sing-box iOS release` 时可以覆盖 `bundle_id`、`app_group`，也可以把 `channel` 选为 `stable` 构建最新正式版。参数必须与签名工具最终使用的 Bundle ID 和 App Group 完全一致，否则应用可能在启动时因共享目录不匹配而闪退。
+两个工作流分别检查上游版本。仓库已有对应标签的 Release 时跳过构建，否则生成一个自签 IPA。
 
-默认使用 `macos-latest`。若上一次运行的 macOS 任务因未分配机器而取消，下一次自动选择 `macos-26-intel`。已开始执行的编译失败不会触发切换。手动运行时也可以通过 `runner` 指定构建机。两种机器都只构建 iPhone arm64 包。
+| 工作流 | 定时检查 | 默认构建机 |
+| --- | --- | --- |
+| `Release_Stable` | 每小时第 12、42 分钟检查最新正式版 | `macos-26-intel` |
+| `Auto build latest sing-box iOS release` | 每小时第 7、22、37、52 分钟检查最新 Beta | `macos-latest` |
+
+`Release_Stable` 也可以手动运行，只接受已发布的正式版本。正式版与 Beta 分开排队，同一渠道的后续检查会等待正在执行的构建结束。Swift 包解析失败时会在 10 秒、20 秒后各重试一次。
+
+手动运行 `Auto build latest sing-box iOS release` 时可以覆盖 `bundle_id`、`app_group`，也可以把 `channel` 选为 `stable` 构建最新正式版。参数必须与签名工具最终使用的 Bundle ID 和 App Group 完全一致，否则应用可能在启动时因共享目录不匹配而闪退。
+
+原工作流选择 `auto` 时优先使用 `macos-latest`。若上一次运行的 macOS 任务因未分配机器而取消，下一次自动选择 `macos-26-intel`。已开始执行的编译失败不会触发切换。手动运行时也可以通过 `runner` 指定构建机。两种机器都只构建 iPhone arm64 包。
 
 需要立即验证构建改动时，可在推送到 `main` 的最后一条提交信息中加上 `[build ios]`。只有改动涉及本工作流、`scripts/` 或 `patches/` 时才会触发这个检查，仍然跳过已有 Release 的版本。
 
