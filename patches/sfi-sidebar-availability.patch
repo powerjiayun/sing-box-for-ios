@@ -1,0 +1,9 @@
+diff --git a/SFI/MainView.swift b/SFI/MainView.swift
+--- a/SFI/MainView.swift
++++ b/SFI/MainView.swift
+@@ -111,4 +111,5 @@
++    @available(iOS 16.0, *)
+     private func sidebarPageContent(for page: NavigationPage, remoteControlInToolbar: Bool) -> some View {
+         NavigationStackCompat {
+             page.contentView
+                 .navigationTitle(page.title)

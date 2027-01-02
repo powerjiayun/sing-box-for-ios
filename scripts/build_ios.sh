@@ -67,6 +67,9 @@ if [[ "$version" == 1.15.0-beta.8 ]]; then
   git -C "$apple" apply --check "$repo/patches/sfi-groups-apple.patch"
   git -C "$core" apply "$repo/patches/sfi-groups-core.patch"
   git -C "$apple" apply "$repo/patches/sfi-groups-apple.patch"
+  # Xcode 26 requires iOS 16 for conditional toolbar items. Both sidebar
+  # callers already require iOS 16 or later. Keep the iOS 15 tab fallback.
+  git -C "$apple" apply "$repo/patches/sfi-sidebar-availability.patch"
 fi
 
 patch="$repo/patches/sfi-import-fix.patch"
