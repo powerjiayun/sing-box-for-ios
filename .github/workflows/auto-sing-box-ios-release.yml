@@ -1,4 +1,4 @@
-name: Auto build latest sing-box iOS release
+name: Release_Test
 
 on:
   workflow_call:
